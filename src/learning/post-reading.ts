@@ -14,6 +14,10 @@ export type PostWordHit = {
   offsetY: number
 }
 
+export function normalizeVocabularyWord(word: string) {
+  return word.trim().normalize('NFC').toLowerCase().replace(/’/g, "'")
+}
+
 export function postReadingId(articleId: number) {
   return articles[-articleId - 1]?.id ?? `post:${articleId}`
 }

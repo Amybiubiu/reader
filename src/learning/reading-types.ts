@@ -51,7 +51,6 @@ export type ReadingStore = {
   registerPost(article: Article): void
   getProgress(id: string): ReadingProgress | null
   listWords(): VocabularyWord[]
-  hasWord(word: string): boolean
   saveWord(operationId: string, word: NewVocabularyWord): void
   deleteWord(operationId: string, normalizedWord: string): void
   saveCheckpoint(checkpoint: ReadingCheckpoint): void

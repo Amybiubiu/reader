@@ -26,7 +26,8 @@ import { ImmersiveBrowserMenu, OriginalArticleBrowser, type BrowserMenuControls 
 import { ReedGlyph } from '../../components/ReedGlyph'
 import { Avatar, MenuGlyph, Page, Text, back, openUrl } from '../../components/ui'
 import { articles } from '../../learning/articles'
-import { getPostGlossary, postReadingId, type PostFeed, type PostWordHit } from '../../learning/post-reading'
+import { getPostGlossary, normalizeVocabularyWord, postReadingId, type PostFeed, type PostWordHit } from '../../learning/post-reading'
+import type { VocabularyWord } from '../../learning/reading-types'
 import { usePostDetail } from '../../learning/usePostDetail'
 import { postReadingPosition, readingScrollOffset, resumePostReading, usePostReadingData } from '../../learning/usePostReading'
 import { useReadingCheckpoint } from '../../learning/useReadingCheckpoint'
@@ -199,6 +200,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const [preloadedUrl, setPreloadedUrl] = useState<string>()
   const [lookup, setLookup] = useState<WordLookup>()
   const [lookupFailed, setLookupFailed] = useState(false)
+  const [vocabulary, setVocabulary] = useState<VocabularyWord[]>([])
   const verifyBookmark = useRef(false)
   const verifyEdit = useRef(false)
   const numericId = Number(id)
@@ -324,6 +326,12 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const focused = useIsFocused()
   const reading = usePostReadingData(articleId, article?.title, viewerId, feed)
   const store = reading.data?.store
+  useFocusEffect(useCallback(() => {
+    if (store) {
+      try { setVocabulary(store.listWords()) } catch {}
+    }
+  }, [store]))
+  const savedWords = useMemo(() => vocabulary.map(({ word }) => word), [vocabulary])
   const readingId = postReadingId(numericId)
   const savedEdition = reading.data?.progress?.location.layoutKey.match(/^post:(original|translated):/)?.[1]
   const resumeEdition = !word && hasSourceBody && (savedEdition === 'original'
@@ -873,13 +881,12 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   function chooseVocabulary(hit: PostWordHit) {
     if (!store || showingSummary) return
     try {
-      const term = hit.word.trim().normalize('NFC').toLowerCase().replaceAll('’', "'")
+      const term = normalizeVocabularyWord(hit.word)
       if (!term || term.length > 200) return
-      const collected = store.hasWord(term)
-      const saved = collected ? store.listWords().find((entry) => entry.word === term)?.meaning : undefined
+      const saved = vocabulary.find((entry) => entry.word === term)
       const glossary = getPostGlossary(numericId)
       setLookup({
-        ...hit, word: term, collected, meaning: saved ?? (Object.hasOwn(glossary, term) ? glossary[term] : ''),
+        ...hit, word: term, collected: !!saved, meaning: saved?.meaning ?? (Object.hasOwn(glossary, term) ? glossary[term] : ''),
         operationId: randomUUID(), edition: showingTranslation ? 'translated' : 'original',
       })
       setLookupFailed(false)
@@ -895,6 +902,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         word: lookup.word, meaning, articleId: readingId, paragraph: 0, character: lookup.character,
         edition: lookup.edition, sourceOffsetY: lookup.offsetY,
       })
+      setVocabulary(store.listWords())
       setLookup(undefined)
       setCopyNotice(t('已加入生词本', 'Saved to Vocabulary'))
     } catch {
@@ -902,9 +910,23 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     }
   }
 
+  function removeVocabulary() {
+    if (!lookup || !store) return
+    try {
+      store.deleteWord(lookup.operationId, lookup.word)
+      setVocabulary((words) => words.filter(({ word }) => word !== lookup.word))
+      setLookup(undefined)
+      setCopyNotice(t('已从生词本移除', 'Removed from Vocabulary'))
+    } catch {
+      setLookupFailed(true)
+    }
+  }
+
   function switchArticle(nextId: number) {
     flush()
-    router.replace({ pathname: '/post/[id]', params: { id: String(nextId), recommId, feed: reading.data?.feed ?? feed } })
+    router.replace({ pathname: '/post/[id]', params: {
+      id: String(nextId), recommId, feed: reading.data?.feed ?? feed, articleFade: '1',
+    } })
   }
 
   const postActions: MenuAction[] = available ? [
@@ -1209,7 +1231,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
                 requestAnimationFrame(jump)
               }}
               onLookupWord={store && !showingSummary ? chooseVocabulary : undefined}
-              wordAnchor={wordRoute?.anchor}
+              savedWords={showingSummary ? undefined : savedWords}
+              wordAnchor={wordRoute && savedWords.includes(normalizeVocabularyWord(wordRoute.anchor.word)) ? wordRoute.anchor : undefined}
               onWordAnchorOffset={wordRoute ? setSourceY : undefined}
               onLink={openInArticleBrowser} onDoubleTap={() => reactLike(true)} onImage={(url) => {
                 const index = body.images.indexOf(url)
@@ -1344,7 +1367,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       onClose={() => setCommentMenu(undefined)} variant="comment" />
   </>}
   {lookup && <ArticleVocabularyDialog word={lookup.word} meaning={lookup.meaning}
-    collected={lookup.collected} failed={lookupFailed} onClose={() => setLookup(undefined)} onSave={saveVocabulary} />}
+    collected={lookup.collected} failed={lookupFailed} onClose={() => setLookup(undefined)}
+    onSave={saveVocabulary} onRemove={removeVocabulary} />}
   </Page>
 }
 

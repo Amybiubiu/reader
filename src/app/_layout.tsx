@@ -61,7 +61,14 @@ function AppNavigation() {
       }}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="my" options={{ headerShown: false, fullScreenGestureEnabled: false }} />
-        <Stack.Screen name="post/[id]" options={{ headerShown: false, fullScreenGestureEnabled: false }} />
+        <Stack.Screen name="post/[id]" options={({ route }) => ({
+          headerShown: false,
+          fullScreenGestureEnabled: false,
+          ...(route.params && 'articleFade' in route.params && route.params.articleFade === '1' && {
+            animation: 'fade',
+            animationTypeForReplace: 'push',
+          }),
+        })} />
         <Stack.Screen name="reader-appearance" options={{
           headerShown: false,
           presentation: Platform.OS === 'web' ? 'modal' : 'formSheet',

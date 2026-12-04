@@ -1,7 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite'
 import type { Article, Detail } from '../lib/api'
 import { offlineTodayDetails, offlineTodayItems } from './offline-seed'
-import { postReadingId, type FeedSnapshot } from './post-reading'
+import { normalizeVocabularyWord, postReadingId, type FeedSnapshot } from './post-reading'
 import type { ReadingProgress, ReadingStore, VocabularyWord } from './reading-types'
 import { learningSchema, offlinePostSchema } from './schema'
 
@@ -71,10 +71,6 @@ export async function initializeReadingDatabase(db: ReadingDatabase) {
 function readingProgress(row: ProgressRow): ReadingProgress {
   const { offsetY, paragraph, fraction, layoutKey, maxProgress, durationMs, finished, updatedAt } = row
   return { location: { offsetY, paragraph, fraction, layoutKey }, maxProgress, durationMs, finished: finished === 1, updatedAt }
-}
-
-function normalizeWord(word: string) {
-  return word.trim().normalize('NFC').toLowerCase().replace(/’/g, "'")
 }
 
 export function createReadingStore(db: ReadingDatabase): ReadingStore {
@@ -167,13 +163,10 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
         ...entry, sourceOffsetY: sourceOffsetY ?? undefined, edition: edition ?? undefined,
       }))
     },
-    hasWord(word) {
-      return db.getFirstSync('SELECT 1 FROM learning_words WHERE user_id = ? AND word = ?', localReader, normalizeWord(word)) !== null
-    },
     saveWord(operationId, source) {
-      const word = normalizeWord(source.word)
+      const word = normalizeVocabularyWord(source.word)
       const meaning = source.meaning.trim()
-      if (!word || !meaning) throw new Error('A word and its meaning are required')
+      if (!word) throw new Error('A vocabulary word is required')
 
       const { articleId, paragraph, character, sourceOffsetY, edition } = source
       const ts = Date.now()
@@ -184,7 +177,7 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
         `, localReader, word, meaning, articleId, paragraph, character, ts, sourceOffsetY ?? null, edition ?? null).changes)
     },
     deleteWord(operationId, normalizedWord) {
-      const word = normalizeWord(normalizedWord)
+      const word = normalizeVocabularyWord(normalizedWord)
       recordWordOperation(operationId, 'word_deleted', null, Date.now(), { word }, () =>
         db.runSync('DELETE FROM learning_words WHERE user_id = ? AND word = ?', localReader, word).changes)
     },

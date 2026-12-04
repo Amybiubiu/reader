@@ -62,7 +62,7 @@ export const ProfileVocabularyRow = memo(function ProfileVocabularyRow({ entry, 
       }}
       style={({ pressed }) => [styles.source, pressed && styles.pressed]}>
       <Text accessibilityLanguage="en" dynamicTypeRamp="headline" style={styles.word}>{entry.word}</Text>
-      <Text style={styles.meaning}>{entry.meaning}</Text>
+      {!!entry.meaning && <Text style={styles.meaning}>{entry.meaning}</Text>}
       <View style={styles.article}>
         <Icon name="arrow-forward-outline" size={15} color={p.green} />
         <Text accessibilityLanguage="en" style={[styles.articleTitle, { color: p.green }]}>{entry.articleTitle}</Text>
