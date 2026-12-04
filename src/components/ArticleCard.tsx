@@ -8,6 +8,7 @@ import { rememberArticlePreview } from '../lib/article-preview'
 import { nextArticleReaction, type ArticleReaction, type ArticleVote } from '../lib/articleReactions'
 import { usePalette, useSession } from '../lib/state'
 import { ArticleDetailLink } from './ArticleDetailLink'
+import type { PostFeed } from '../learning/post-reading'
 import { ArticleImageGrid } from './ArticleImageGrid'
 import { Avatar, Text, openUrl } from './ui'
 import { useI18n } from '../lib/i18n'
@@ -37,9 +38,10 @@ function followingTime(timestamp: number, locale: 'en' | 'zh-CN', formatDate: (v
 }
 
 export function ArticleCard({
-  article, recommId, onComment, onVote, showUser = true, profile = false, tintedProfile = false, first = false, homeFeed, topic = false, following = false,
+  article, feed, recommId, onComment, onVote, showUser = true, profile = false, tintedProfile = false, first = false, homeFeed, topic = false, following = false,
 }: {
   article: Article
+  feed?: PostFeed
   recommId?: string
   onComment?: () => void
   onVote?: (choice: ArticleVote) => void
@@ -236,7 +238,7 @@ export function ArticleCard({
     </Pressable>}
     {trigger}
     <View style={[styles.actions, !title && styles.untitledActions]}>
-      {onComment ? commentButton : <ArticleDetailLink articleId={article.articleId} recommId={recommId}
+      {onComment ? commentButton : <ArticleDetailLink articleId={article.articleId} feed={feed} recommId={recommId}
         showComments onOpen={prepareArticle}>{commentButton}</ArticleDetailLink>}
       <Pressable accessibilityRole="button" accessibilityLabel={likeLabel} accessibilityState={{ selected: !!liked }}
         onPress={() => void vote('like')} hitSlop={8} style={actionStyle}>
@@ -249,7 +251,7 @@ export function ArticleCard({
         </Animated.View>
         {likeCountText && <Text dynamicTypeRamp="caption1" style={[styles.count, { color: actionColor }]}>{likeCountText}</Text>}
       </Pressable>
-      {article.url ? sourceButton : <ArticleDetailLink articleId={article.articleId} recommId={recommId}
+      {article.url ? sourceButton : <ArticleDetailLink articleId={article.articleId} feed={feed} recommId={recommId}
         onOpen={prepareArticle}>{sourceButton}</ArticleDetailLink>}
       <Pressable accessibilityRole="button" accessibilityLabel={t('不喜欢', 'Dislike')} accessibilityState={{ selected: !!disliked }}
         hitSlop={8} onPress={() => void vote('dislike')}
@@ -259,7 +261,7 @@ export function ArticleCard({
       </Pressable>
     </View>
   </View>
-  return <ArticleDetailLink articleId={article.articleId} recommId={recommId} onOpen={prepareArticle} renderCard={card}>
+  return <ArticleDetailLink articleId={article.articleId} feed={feed} recommId={recommId} onOpen={prepareArticle} renderCard={card}>
     <Pressable testID={`article-open-${article.articleId}`} onPressIn={() => setContentPressed(true)} onPressOut={() => setContentPressed(false)}
       accessibilityRole="button" accessibilityLabel={title || excerpt?.slice(0, 80) || t('查看文章', 'View article')}>
       <View pointerEvents="none" style={!large && styles.row}>

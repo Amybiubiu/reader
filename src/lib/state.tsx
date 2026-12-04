@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import { router } from 'expo-router'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react'
 import { AppState, Platform, useColorScheme, useWindowDimensions } from 'react-native'
-import { api, assertSuccess, clearSession, getCurrentUser, signInWithCode, type User } from './api'
+import { api, assertSuccess, clearSession, getCurrentUser, readCachedSessionUser, signInWithCode, type User } from './api'
 import { setProfileViewer } from './profile-resource'
 
 type FontSize = 'small' | 'medium' | 'large'
@@ -39,14 +39,24 @@ export function SessionProvider({ children }: PropsWithChildren) {
     }
   }, [])
   useEffect(() => {
-    void refresh().catch(() => {})
+    let active = true
+    const revision = sessionRevision.current
+    const start = readCachedSessionUser().then((cached) => {
+      if (!active || revision !== sessionRevision.current) return
+      if (cached) {
+        setProfileViewer(cached.userId)
+        setUser(cached)
+        setReady(true)
+      }
+      return refresh()
+    }).catch(() => {})
     const foreground = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void refresh().catch(() => {})
+      if (state === 'active') void start.then(() => active && refresh()).catch(() => {})
     })
     void AsyncStorage.getItem(fontKey).then((saved) => {
       if (saved === 'medium' || saved === 'large') setFontState(saved)
     }).catch(() => {})
-    return () => foreground.remove()
+    return () => { active = false; foreground.remove() }
   }, [refresh])
 
   return <SystemTextScale.Provider value={fontScale}><Session.Provider value={{

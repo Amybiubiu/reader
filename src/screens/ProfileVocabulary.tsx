@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useState } from 'react'
 import { Alert, Pressable, StyleSheet, View } from 'react-native'
 import { Button, Icon, Text } from '../components/ui'
 import type { VocabularyWord } from '../learning/reading-types'
+import { articleIdForReadingId } from '../learning/post-reading'
 import { openReadingStore } from '../learning/store'
 import { useI18n } from '../lib/i18n'
 import { usePalette } from '../lib/state'
@@ -46,14 +47,19 @@ export const ProfileVocabularyRow = memo(function ProfileVocabularyRow({ entry, 
 }) {
   const p = usePalette()
   const { t } = useI18n()
+  const articleId = articleIdForReadingId(entry.articleId)
 
   return <View style={[styles.row, { borderColor: p.border }]}>
     <Pressable accessibilityRole="button" accessibilityHint={t('跳到原文中的这个词', 'Go to this word in the article')}
       testID={`vocabulary-source-${entry.word}`}
-      onPress={() => router.push({
-        pathname: '/reading/[id]',
-        params: { id: entry.articleId, paragraph: String(entry.paragraph), character: String(entry.character), word: entry.word },
-      })}
+      disabled={articleId === undefined}
+      onPress={() => {
+        if (articleId === undefined) return
+        router.push({ pathname: '/post/[id]', params: {
+          id: String(articleId), paragraph: String(entry.paragraph), character: String(entry.character), word: entry.word,
+          sourceOffsetY: entry.sourceOffsetY === undefined ? undefined : String(entry.sourceOffsetY), edition: entry.edition,
+        } })
+      }}
       style={({ pressed }) => [styles.source, pressed && styles.pressed]}>
       <Text accessibilityLanguage="en" dynamicTypeRamp="headline" style={styles.word}>{entry.word}</Text>
       <Text style={styles.meaning}>{entry.meaning}</Text>
@@ -76,7 +82,8 @@ export function ProfileVocabularyEmpty() {
     <AccountEmpty variant="plain" style={styles.emptyText}>
       {t('长按文章里的单词，就能收藏到生词本。', 'Press and hold a word while reading to save it here.')}
     </AccountEmpty>
-    <Button secondary label={t('去阅读', 'Browse articles')} onPress={() => router.push('/reading')} />
+    <Button secondary label={t('去阅读', 'Browse articles')}
+      onPress={() => router.navigate({ pathname: '/', params: { homeTab: 'today' } })} />
   </View>
 }
 
