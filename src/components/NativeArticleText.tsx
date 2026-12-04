@@ -1,6 +1,7 @@
 import { requireNativeViewManager, requireOptionalNativeModule } from 'expo-modules-core'
 import { useMemo, useState } from 'react'
 import { Platform, processColor, type NativeSyntheticEvent, type ViewProps } from 'react-native'
+import type { PostWordHit } from '../learning/post-reading'
 import type { ReadingFontStyle } from '../lib/reading-preferences'
 
 type ArticlePoint = { x: number; y: number }
@@ -18,21 +19,31 @@ type NativeTextDocument = {
 }
 interface NativeViewProps extends ViewProps {
   document: NativeTextDocument
+  lookupTitle?: string
+  wordAnchor?: Pick<PostWordHit, 'word' | 'character'>
   onContentHeightChange: (event: NativeSyntheticEvent<{ height: number }>) => void
   onArticleDoubleTap: (event: NativeSyntheticEvent<ArticlePoint>) => void
+  onLookupWord?: (event: NativeSyntheticEvent<PostWordHit>) => void
+  onWordAnchorOffset?: (event: NativeSyntheticEvent<{ offsetY: number }>) => void
 }
 
 const readerModule = Platform.OS === 'ios'
-  ? requireOptionalNativeModule<{ available: boolean; keyboardDockAvailable?: boolean; supportsReadingFontStyles?: boolean }>('ReedReaderText') : null
+  ? requireOptionalNativeModule<{
+    available: boolean
+    keyboardDockAvailable?: boolean
+    supportsReadingFontStyles?: boolean
+    supportsWordLookup?: boolean
+  }>('ReedReaderText') : null
 const NativeView = readerModule?.available === true ? requireNativeViewManager<NativeViewProps>('ReedReaderText') : null
-export function canRenderNativeArticleText(fontStyle: ReadingFontStyle) {
+export function canRenderNativeArticleText(fontStyle: ReadingFontStyle, needsWordLookup = false) {
+  if (needsWordLookup && readerModule?.supportsWordLookup !== true) return false
   return NativeView != null && (fontStyle === 'sans' || readerModule?.supportsReadingFontStyles === true)
 }
 export const NativeCommentKeyboardDock = readerModule?.keyboardDockAvailable === true
   ? requireNativeViewManager<ViewProps>('ReedReaderText', 'KeyboardDock') : null
 
 export function NativeArticleText({ text, color, background, size, lineHeight, paragraphSpacing, language, fontStyle,
-  chineseSerifLoaded, selectable = true, onHeight, onDoubleTap }: {
+  chineseSerifLoaded, selectable = true, onHeight, onDoubleTap, lookupTitle, wordAnchor, onLookupWord, onWordAnchorOffset }: {
   text: string
   color: string
   background?: string
@@ -45,6 +56,10 @@ export function NativeArticleText({ text, color, background, size, lineHeight, p
   selectable?: boolean
   onHeight?: (height: number) => void
   onDoubleTap?: (point: ArticlePoint) => void
+  lookupTitle?: string
+  wordAnchor?: Pick<PostWordHit, 'word' | 'character'>
+  onLookupWord?: (hit: PostWordHit) => void
+  onWordAnchorOffset?: (offsetY: number) => void
 }) {
   const [height, setHeight] = useState<number>()
   const document = useMemo<NativeTextDocument>(() => {
@@ -70,5 +85,8 @@ export function NativeArticleText({ text, color, background, size, lineHeight, p
       if (Number.isFinite(next) && next > 0) setHeight(next)
     }}
     onLayout={height == null || !onHeight ? undefined : ({ nativeEvent }) => onHeight(nativeEvent.layout.height)}
-    onArticleDoubleTap={({ nativeEvent }) => onDoubleTap?.({ x: nativeEvent.x, y: nativeEvent.y })} />
+    onArticleDoubleTap={({ nativeEvent }) => onDoubleTap?.({ x: nativeEvent.x, y: nativeEvent.y })}
+    lookupTitle={lookupTitle} wordAnchor={wordAnchor}
+    onLookupWord={onLookupWord && (({ nativeEvent }) => onLookupWord(nativeEvent))}
+    onWordAnchorOffset={onWordAnchorOffset && (({ nativeEvent }) => onWordAnchorOffset(nativeEvent.offsetY))} />
 }
