@@ -14,7 +14,7 @@ import {
 import RenderHTML, { defaultSystemFonts } from 'react-native-render-html'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AnchoredMenu, useReduceMotion, type MenuAction, type MenuAnchor } from '../../components/AnchoredMenu'
-import { ArticleDetailError, ArticleDetailSkeleton } from '../../components/ArticleDetailState'
+import { ArticleBodySkeleton, ArticleDetailError, ArticleDetailSkeleton } from '../../components/ArticleDetailState'
 import { ArticleDiscussion, formatLikeCount } from '../../components/ArticleDiscussion'
 import { ArticleImageGrid } from '../../components/ArticleImageGrid'
 import { ArticlePhotoStrip } from '../../components/ArticlePhotoStrip'
@@ -91,6 +91,7 @@ const headerActionGap = 6
 const headerControlSize = 32
 const headerControlInset = (backButtonSize - headerControlSize) / 2
 const zoomTargetHeight = 220
+const resumeScrollTimeout = 450
 
 function isChineseLanguage(language?: string) {
   return language === 'chinese' || /^(zh|yue)(-|$)/i.test(language ?? '')
@@ -184,6 +185,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const [bodyFrame, setBodyFrame] = useState<BodyFrame & { key: string }>()
   const [sourceY, setSourceY] = useState<number>()
   const initialReadingPosition = useRef(false)
+  const [initialPositionReady, setInitialPositionReady] = useState(false)
   const readerDragged = useRef(false)
   const expectedOffset = useRef<number | undefined>(undefined)
   const readingPosition = useRef<ReadingPosition | undefined>(undefined)
@@ -300,9 +302,11 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     return editionHtml ? prepareArticleBody(editionHtml, sourceUrl || origin, inlineImages && showingTranslation) : emptyBody
   }, [edition, editionHtml, sourceUrl, inlineImages, originalBody, showingTranslation])
   const formattedBodyHtml = useMemo(() => preferences.sentences === 'sentence' ? formatReadingHtml(body.html) : body.html, [body.html, preferences.sentences])
-  const bodyHtml = useOfflineArticleHtml(formattedBodyHtml, body.images)
+  const resolvedBodyHtml = useOfflineArticleHtml(formattedBodyHtml, body.images)
+  const bodyHtml = resolvedBodyHtml ?? ''
+  const awaitingBodyMedia = !isPlainText && !!formattedBodyHtml && resolvedBodyHtml === undefined
   const summaryLoading = englishUI && summarizing && !showingSummary
-  const hasBody = !awaitingEdition && !summaryLoading && (isPlainText || !!body.html)
+  const hasBody = !awaitingEdition && !summaryLoading && (isPlainText || !!bodyHtml)
   const usesReaderView = Platform.OS === 'ios' || Platform.OS === 'android'
   const preloadUrl = usesReaderView ? preloadableArticleUrl(sourceUrl) : null
   const mountedBrowserUrl = article ? browserUrl || (preloadedUrl === preloadUrl ? preloadedUrl : undefined) : undefined
@@ -314,7 +318,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const articleLanguage = language === 'chinese' ? 'zh-CN' : language === 'english' ? 'en' : language
   const readerLanguage = showingSummary ? extractiveSummary ? 'en' : chineseSummary || !englishUI ? 'zh-CN' : articleLanguage
     : showingTranslation ? 'zh-CN' : articleLanguage
-  const containsHan = useMemo(() => /\p{Script=Han}/u.test(content ?? bodyHtml), [bodyHtml, content])
+  const containsHan = useMemo(() => /\p{Script=Han}/u.test(content ?? formattedBodyHtml), [content, formattedBodyHtml])
   const serifFonts = useReadingSerifFonts(hasBody && readerFontStyle === 'serif', containsHan)
   const fallbackTypeface = readingTextStyle(readerFontStyle, readerLanguage, serifFonts)
   const { lineHeight, paragraphSpacing, margin } = readingMetrics(preferences, size, theme)
@@ -338,12 +342,13 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const { comments } = discussion
   const postedLocal = posted?.entryAnchor === entryAnchor && posted?.viewerId === viewerId ? posted?.localId : undefined
   const postedComment = postedLocal == null ? 0 : discussion.ids.get(postedLocal) ?? 0
-  const awaitingFirstBodyLayout = !discussionLaidOut.current && (awaitingEdition || (!!bodyKey && !laidOutBody))
+  const awaitingFirstBodyLayout = !discussionLaidOut.current && (awaitingEdition || awaitingBodyMedia || (!!bodyKey && !laidOutBody))
   const browserSheet = useArticleBrowserSheet(id, height, top, bottom, !!browserUrl && !composer, headerInset, scrollOffset)
   const { visible: browserVisible, close: closeBrowser } = browserSheet
   const immersive = browserVisible && browserSheet.stop === 'minimized'
   const focused = useIsFocused()
-  const reading = usePostReadingData(articleId, article?.title, viewerId, feed, fromCache)
+  const readingArticleId = sessionReady && Number.isSafeInteger(numericId) && numericId !== 0 ? numericId : undefined
+  const reading = usePostReadingData(readingArticleId, article ? article.title ?? '' : undefined, viewerId, feed, fromCache)
   const store = reading.data?.store
   useFocusEffect(useCallback(() => {
     if (store) {
@@ -377,7 +382,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   }, [preparedTranslation, resolved, store, viewerId])
   const canRead = !browserVisible && !composer && !gallery && focused
   const wordCount = useMemo(() => readingWordCount(originalText, originalBody.html), [originalText, originalBody.html])
-  const bodyVersion = useMemo(() => readingTextVersion(content ?? bodyHtml), [bodyHtml, content])
+  const bodyVersion = useMemo(() => readingTextVersion(content ?? formattedBodyHtml), [content, formattedBodyHtml])
   const commentEntry = (Number(commentId) > 0 || jumpToComments === '1') && !word
   const wordRoute = useMemo(() => {
     const position = character == null ? NaN : Number(character)
@@ -397,20 +402,25 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   }, [character, numericId, paragraph, readerFontStyle, sourceOffsetY, word])
   const matchingBody = hasBody && bodyFrame?.key === bodyKey && laidOutBody === bodyKey ? bodyFrame : undefined
   const readingLayout = useMemo(() => {
-    if (!sectionFrame || awaitingEdition || summaryLoading || (hasBody && !matchingBody)
+    if (!sectionFrame || awaitingEdition || awaitingBodyMedia || summaryLoading || (hasBody && !matchingBody)
       || scrollHeight <= 0 || readingContentHeight <= 0) return undefined
     const bodyTop = sectionFrame.y + headerInset + (matchingBody?.y ?? 0)
     const bodyHeight = matchingBody?.height ?? sectionFrame.height
-    if (bodyHeight <= 0) return undefined
+    if (bodyHeight <= 0 || (matchingBody && readingContentHeight < bodyTop + bodyHeight - 1)) return undefined
     const key = ['post', readingEdition, bodyVersion, readingTypography, contentWidth, readerScale, lineHeight,
       paragraphSpacing, bodyTop, bodyHeight, scrollHeight, footerInset].join(':')
     return { bodyTop, bodyHeight, viewportHeight: scrollHeight, headerInset, footerInset, contentHeight: readingContentHeight, key }
-  }, [awaitingEdition, bodyVersion, contentWidth, footerInset, hasBody, headerInset, lineHeight, matchingBody,
+  }, [awaitingBodyMedia, awaitingEdition, bodyVersion, contentWidth, footerInset, hasBody, headerInset, lineHeight, matchingBody,
     paragraphSpacing, readerScale, readingContentHeight, readingEdition, readingTypography, scrollHeight, sectionFrame, summaryLoading])
   // Only the text below the first viewport counts. Comments can scroll even when the whole article fits.
   const tracksReadingProgress = !!(hasBody && readingLayout && readingLayout.bodyTop + readingLayout.bodyHeight
     > readingLayout.viewportHeight - readingLayout.footerInset + 1)
-  const showReadingProgress = !!article && !!store && tracksReadingProgress
+  const savedReadingLocation = reading.data?.progress?.location
+  const readingDataReady = !!reading.data || reading.failed
+  const awaitingResume = usesReaderView && isOfflineReadingSupported && !!article && !initialPositionReady
+    && !commentEntry && !wordRoute && (!readingDataReady || ((savedReadingLocation?.offsetY ?? 0) > 0
+      && (hasBody || awaitingEdition || awaitingBodyMedia)))
+  const showReadingProgress = !!article && !!store && tracksReadingProgress && !awaitingResume
   const checkpoint = useReadingCheckpoint(readingId, tracksReadingProgress ? store : undefined, reading.data?.progress ?? null,
     canRead && tracksReadingProgress, showingSummary ? undefined : wordCount)
   const { record, flush, dismissCompletion } = checkpoint
@@ -426,35 +436,45 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     const { position, progress } = postReadingPosition(offset, readingLayout)
     record(position, progress)
   }, [canRead, commentEntry, headerInset, readingLayout, record, store, tracksReadingProgress])
-  useEffect(() => {
-    if (!readingLayout || !canRead || (!reading.data && !wordRoute) || initialReadingPosition.current
+  useLayoutEffect(() => {
+    if (!readingLayout || !canRead || (!readingDataReady && !wordRoute) || initialReadingPosition.current
       || (commentEntry && !readerDragged.current)
       || (resumeEdition && readingEdition !== resumeEdition && !readerDragged.current)) return
-    let frame: number | undefined
+    let timeout: ReturnType<typeof setTimeout> | undefined
     const restore = () => {
-      frame = requestAnimationFrame(() => {
-        if (initialReadingPosition.current || !scroll.current) return
-        initialReadingPosition.current = true
-        const offset = readerDragged.current ? scrollOffset.current : wordRoute
-          ? readingScrollOffset(readingLayout.bodyTop + (sourceY ?? wordRoute.offset ?? readingLayout.bodyHeight * wordRoute.legacyFraction)
-            - headerInset - 12, readingLayout)
-          : tracksReadingProgress ? resumePostReading(reading.data?.progress?.location, readingLayout, numericId) : 0
-        if (Math.abs(offset - scrollOffset.current) > 0.5) {
-          expectedOffset.current = offset
-          scroll.current.scrollTo({ y: offset, animated: false })
+      if (initialReadingPosition.current || !scroll.current) return
+      const offset = readerDragged.current ? scrollOffset.current : wordRoute
+        ? readingScrollOffset(readingLayout.bodyTop + (sourceY ?? wordRoute.offset ?? readingLayout.bodyHeight * wordRoute.legacyFraction)
+          - headerInset - 12, readingLayout)
+        : tracksReadingProgress ? resumePostReading(savedReadingLocation, readingLayout, numericId) : 0
+      if (Math.abs(offset - scrollOffset.current) > 0.5) {
+        expectedOffset.current = offset
+        scroll.current.scrollTo({ y: offset, animated: false })
+        if (awaitingResume) {
+          // Native scroll events reveal the already-positioned page. If an event is
+          // lost, release the layout without writing an unconfirmed checkpoint.
+          timeout = setTimeout(() => {
+            initialReadingPosition.current = true
+            setInitialPositionReady(true)
+          }, resumeScrollTimeout)
+          return
         }
-        saveReadingOffset(offset)
-      })
+      } else {
+        expectedOffset.current = undefined
+      }
+      initialReadingPosition.current = true
+      setInitialPositionReady(true)
+      saveReadingOffset(offset)
     }
     // A source lookup can arrive after native text or the rich body has reported its height.
     const timer = wordRoute && sourceY === undefined ? setTimeout(restore, 320) : undefined
     if (!timer) restore()
     return () => {
       clearTimeout(timer)
-      if (frame !== undefined) cancelAnimationFrame(frame)
+      clearTimeout(timeout)
     }
-  }, [canRead, commentEntry, headerInset, numericId, reading.data, readingEdition, readingLayout, resumeEdition,
-    saveReadingOffset, sourceY, tracksReadingProgress, wordRoute])
+  }, [awaitingResume, canRead, commentEntry, headerInset, numericId, readingDataReady, readingEdition, readingLayout, resumeEdition,
+    savedReadingLocation, saveReadingOffset, sourceY, tracksReadingProgress, wordRoute])
   useEffect(() => {
     if (initialReadingPosition.current && expectedOffset.current === undefined) saveReadingOffset(scrollOffset.current)
   }, [saveReadingOffset])
@@ -464,11 +484,15 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       setScrolledPastAuthor(offset >= authorBlockEnd.current)
     }
     scrollOffset.current = offset
-    if (!initialReadingPosition.current && (!commentEntry || !readerDragged.current)) return
     if (expectedOffset.current !== undefined) {
       if (Math.abs(expectedOffset.current - offset) > 1) return
       expectedOffset.current = undefined
+      if (!initialReadingPosition.current) {
+        initialReadingPosition.current = true
+        setInitialPositionReady(true)
+      }
     }
+    if (!initialReadingPosition.current && (!commentEntry || !readerDragged.current)) return
     saveReadingOffset(offset)
   }
   const swipeBackBlocked = browserVisible || composer || !!gallery
@@ -1243,8 +1267,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         scrollHostTag={article && !browserVisible ? scrollHostTag : null} fallbackColor={surface}>{header}</ArticleEdge>
       : <View pointerEvents="box-none" style={[headerStyle, { backgroundColor: surface }]}>{header}</View>}
     <ScrollView ref={bindScroll} testID="article-reading-scroll" contentInsetAdjustmentBehavior="never" showsVerticalScrollIndicator={false}
-      pointerEvents={browserSheet.full ? 'auto' : 'none'} accessibilityElementsHidden={!browserSheet.full}
-      importantForAccessibility={browserSheet.full ? 'auto' : 'no-hide-descendants'}
+      pointerEvents={browserSheet.full && !awaitingResume ? 'auto' : 'none'} accessibilityElementsHidden={!browserSheet.full || awaitingResume}
+      importantForAccessibility={browserSheet.full && !awaitingResume ? 'auto' : 'no-hide-descendants'}
       onLayout={({ nativeEvent }) => setScrollHeight(nativeEvent.layout.height)}
       contentContainerStyle={{ paddingTop: headerInset, paddingBottom: footerInset ? footerInset + actionClearance + replyPadding : 0 }}
       keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" style={{ backgroundColor: surface }}
@@ -1261,7 +1285,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         jump()
         positionReply()
       }}>
-      <View ref={scrollContent} collapsable={false} style={styles.scrollContent}>
+      <View ref={scrollContent} collapsable={false} style={[styles.scrollContent, awaitingResume && styles.hiddenForResume]}>
       {authorBlock}
       {!article ? (pending ? <View style={[styles.article, articleInsets]}>
         <ArticleDetailSkeleton title={titleContent} />
@@ -1289,7 +1313,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
           {article.mod === 'pending' && <Text style={[styles.pending, { color: p.dark ? '#e2c782' : '#765817' }]}>
             {t('审核中，仅自己可见', 'Under review. Only you can see this.')}
           </Text>}
-          {awaitingEdition ? <ArticleDetailSkeleton title={preview ? titleContent : undefined} /> : titleContent}
+          {awaitingEdition ? <ArticleDetailSkeleton title={preview ? titleContent : undefined} />
+            : awaitingBodyMedia ? <ArticleDetailSkeleton title={titleContent} /> : titleContent}
           {summarizing && <Text style={{ fontSize: 14, lineHeight: 20, color: p.secondary, marginBottom: 8 }}>{t('正在生成摘要…', 'Generating summary…')}</Text>}
           {!awaitingEdition && showGallery && !useGrid && <ArticlePhotoStrip images={images} firstImage={article.firstContentImage} width={contentWidth}
             onOpen={(index) => setGallery({ images, index })} />}
@@ -1326,7 +1351,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
                 measuredBody.current = bodyKey
                 requestAnimationFrame(jump)
               }}
-              onVocabularyAction={store && !showingSummary ? lookUpVocabulary : undefined}
+              onVocabularyAction={isOfflineReadingSupported && !showingSummary ? lookUpVocabulary : undefined}
               onWebSelectionChange={setWebSelection}
               savedWords={showingSummary ? undefined : savedWords}
               wordAnchor={wordRoute?.anchor}
@@ -1381,6 +1406,10 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         </>}
       </View>
     </ScrollView>
+    {awaitingResume && <View pointerEvents="none" testID="article-resume-placeholder"
+      style={[styles.resumePlaceholder, articleInsets, { top: headerInset + 20, width: readerWidth }]}>
+      <ArticleBodySkeleton />
+    </View>}
     {!!article && !localOnly && useEdgeBlur && <GlassEdgeBlur edge="bottom" featherHeight={footerHeight + actionFeather}
       style={[styles.footerBlur, { height: footerHeight + actionFeather }]} />}
     {!!article && !localOnly && <View pointerEvents={composer || !browserSheet.full ? 'none' : 'box-none'}
@@ -1510,6 +1539,8 @@ const styles = StyleSheet.create({
   authorName: { fontSize: 16, fontWeight: '500', flexShrink: 1 },
   pendingAuthor: { width: 90, height: 12, borderRadius: 4 },
   scrollContent: { alignSelf: 'center', width: '100%', maxWidth: 768 },
+  hiddenForResume: { opacity: 0 },
+  resumePlaceholder: { position: 'absolute', alignSelf: 'center' },
   article: { paddingTop: 9, paddingBottom: 10 },
   pending: { paddingHorizontal: 12, paddingVertical: 9, marginBottom: 5, borderRadius: 8, overflow: 'hidden',
     backgroundColor: '#f5a62314', fontSize: 13, lineHeight: 18, textAlign: 'center' },

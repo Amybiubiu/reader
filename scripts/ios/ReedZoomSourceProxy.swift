@@ -1,3 +1,5 @@
+private final class ReedZoomSourceArtworkView: UIImageView {}
+
 private final class ReedZoomSourceProxy {
   private weak var source: UIView?
   private var artwork: UIImage?
@@ -5,8 +7,9 @@ private final class ReedZoomSourceProxy {
   private weak var overlayWithCompletion: UIImageView?
 
   func view(for card: UIView, in host: UIView, coordinator: UIViewControllerTransitionCoordinator?) -> UIView? {
-    guard card.isDescendant(of: host), !card.bounds.isEmpty else { return nil }
-    if source === card, let overlay, overlay.superview === host {
+    guard let cell = card.superview as? LinkZoomTransitionSource, cell.child === card,
+          cell.isDescendant(of: host), !card.bounds.isEmpty else { return nil }
+    if source === card, let overlay, overlay.superview === cell {
       // UIKit can ask more than once while dragging and settling the same zoom.
       removeOnCompletion(overlay, coordinator: coordinator)
       return overlay
@@ -27,14 +30,15 @@ private final class ReedZoomSourceProxy {
     }
     guard let artwork else { return nil }
 
-    // UIKit may conceal its zoom source during the animation. Give it the artwork
-    // while the actual list card stays visible underneath.
-    let proxy = UIImageView(image: artwork)
-    proxy.frame = card.convert(card.bounds, to: host)
+    // Keep UIKit's artwork inside the scrolling cell, below the opaque live card.
+    // Appending keeps the Expo view's React child at its original subview index.
+    let proxy = ReedZoomSourceArtworkView(image: artwork)
+    proxy.frame = card.convert(card.bounds, to: cell)
+    proxy.layer.zPosition = card.layer.zPosition - 1
     proxy.isUserInteractionEnabled = false
     proxy.accessibilityElementsHidden = true
     overlay?.removeFromSuperview()
-    host.addSubview(proxy)
+    cell.addSubview(proxy)
     overlay = proxy
     removeOnCompletion(proxy, coordinator: coordinator)
     return proxy

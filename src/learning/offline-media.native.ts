@@ -93,7 +93,8 @@ export function useOfflineArticleHtml(html: string, images: readonly string[]) {
     })
     return () => { live = false }
   }, [html, images])
-  return local?.original === html ? local.html : html
+  // Mount the reading document once, with its final image sources already chosen.
+  return !html || !images.length ? html : local?.original === html ? local.html : undefined
 }
 
 async function download(url: string, file: File) {

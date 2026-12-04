@@ -197,7 +197,7 @@ const sourceProxyMember = `  private let reedZoomSourceProxy = ReedZoomSourcePro
   private weak var configuredZoomController: UIViewController?
   private var configuredZoomIdentifier: String?`
 const installedZoomHelpers = readFileSync(transition, 'utf8').match(
-  /^private (?:let reedArticleZoomInteraction|final class ReedZoom(?:ContentPan|ContentSwipe|SourceProxy))[\s\S]*?^  private let reed(?:ContentSwipe = ReedZoomContentSwipe\(\)(?:\n  private let reedZoomSourceProxy = ReedZoomSourceProxy\(\))?|ZoomSourceProxy = ReedZoomSourceProxy\(\)(?:\n  private weak var configuredZoomController: UIViewController\?\n  private var configuredZoomIdentifier: String\?)?)/m,
+  /^private (?:let reedArticleZoomInteraction|final class ReedZoom(?:ContentPan|ContentSwipe|SourceArtworkView|SourceProxy))[\s\S]*?^  private let reed(?:ContentSwipe = ReedZoomContentSwipe\(\)(?:\n  private let reedZoomSourceProxy = ReedZoomSourceProxy\(\))?|ZoomSourceProxy = ReedZoomSourceProxy\(\)(?:\n  private weak var configuredZoomController: UIViewController\?\n  private var configuredZoomIdentifier: String\?)?)/m,
 )?.[0]
 patch(transition, zoomEnabler, `${sourceProxy}\n\n${zoomEnabler}\n${sourceProxyMember}`, installedZoomHelpers ?? zoomEnabler)
 
@@ -264,7 +264,7 @@ patch(transition, adjustedRect, `  private func resolveZoomSource() -> UIView? {
 ${adjustedRect}`)
 
 const zoomSourceResolver = `  private func resolveZoomSource() -> UIView? {`
-patch(transition, zoomSourceResolver, `  @available(iOS 18.0, *)
+const previousZoomSourceResolver = `  @available(iOS 18.0, *)
   private func resolveUIKitZoomSource(_ context: UIViewController.Transition.ZoomSourceViewProviderContext) -> UIView? {
     guard let view = resolveZoomSource() else { return nil }
     let source = sourceRepository?.getSource(identifier: zoomTransitionSourceIdentifier)
@@ -273,7 +273,25 @@ patch(transition, zoomSourceResolver, `  @available(iOS 18.0, *)
                                    coordinator: context.zoomedViewController.transitionCoordinator)
   }
 
-${zoomSourceResolver}`)
+${zoomSourceResolver}`
+patch(transition, zoomSourceResolver, previousZoomSourceResolver.replace(
+  `    return reedZoomSourceProxy.view(for: view, in: context.sourceViewController.view,
+                                   coordinator: context.zoomedViewController.transitionCoordinator)`,
+  `    let coordinator = context.zoomedViewController.transitionCoordinator
+      ?? context.zoomedViewController.navigationController?.transitionCoordinator
+      ?? context.sourceViewController.transitionCoordinator
+    return reedZoomSourceProxy.view(for: view, in: context.sourceViewController.view,
+                                   coordinator: coordinator)`,
+), previousZoomSourceResolver)
+
+const unmountCard = `    self.child = nil
+    sourceRepository?.unregisterSource(
+      identifier: identifier
+    )`
+patch(transition, unmountCard, `    for case let artwork as ReedZoomSourceArtworkView in subviews {
+      artwork.removeFromSuperview()
+    }
+${unmountCard}`)
 
 const enablerDidMove = `        self.setupZoomTransition()
       }

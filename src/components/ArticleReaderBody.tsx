@@ -176,7 +176,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     const captionSize = size * (13 / 16)
     return { html: `<!doctype html><html lang="${lang}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=contain">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http:; font-src data:; style-src 'nonce-reed-reader'; script-src 'nonce-reed-reader';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; font-src data:; style-src 'nonce-reed-reader'; script-src 'nonce-reed-reader';">
 <style nonce="reed-reader">
   html,body{margin:0;padding:0;overflow:hidden;background:transparent;}
   main{display:flow-root;font-size:${size}px;line-height:var(--reader-line-height,1.72);line-break:strict;text-autospace:normal;

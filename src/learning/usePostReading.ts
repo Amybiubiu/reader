@@ -35,16 +35,18 @@ export function usePostReadingData(articleId: number | undefined, title: string 
     let active = true
     void openReadingStore().then(async (store) => {
       if (!active) return
-      store.registerPost({ articleId, title })
-      const neighbors = await findPostNeighbors(store, articleId, viewerId, feed, fromCache)
-      if (!active) return
+      if (title !== undefined) store.registerPost({ articleId, title })
       const progress = store.getProgress(postReadingId(articleId))
       setResult((previous) => ({
-        scope,
-        data: { store, articleId, ...neighbors, progress: previous?.scope === scope && previous.data ? previous.data.progress : progress },
+        scope, data: previous?.scope === scope && previous.data ? previous.data : { store, articleId, progress },
       }))
+      const neighbors = await findPostNeighbors(store, articleId, viewerId, feed, fromCache)
+      if (!active) return
+      setResult((previous) => previous?.scope === scope && previous.data ? {
+        scope, data: { store, articleId, progress: previous.data.progress, ...neighbors },
+      } : previous)
     }).catch(() => {
-      if (active) setResult({ scope, failed: true })
+      if (active) setResult((previous) => ({ scope, data: previous?.scope === scope ? previous.data : undefined, failed: true }))
     })
     return () => { active = false }
   }, [articleId, feed, fromCache, retry, scope, title, viewerId])

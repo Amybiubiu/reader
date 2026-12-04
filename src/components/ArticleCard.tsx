@@ -66,7 +66,6 @@ export function ArticleCard({
   currentScope.current = scope
   const [selection, setSelection] = useState<{ scope: typeof scope; value: ArticleReaction; source: ArticleReaction; pending: boolean }>()
   const voting = useRef<AbortController | null>(null)
-  const [contentPressed, setContentPressed] = useState(false)
   const [coverDimensions, setCoverDimensions] = useState<{ url: string; aspectRatio: number }>()
   const likeProgress = useRef(new Animated.Value(1)).current
   const didTapLike = useRef(false)
@@ -212,9 +211,6 @@ export function ArticleCard({
       borderColor: p.dark ? (topic ? '#ffffff0a' : '#ffffff1a') : (topic ? '#0000000a' : '#00000014'),
       backgroundColor: p.background,
     }]}>
-    {contentPressed && <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, {
-      backgroundColor: p.dark ? '#ffffff06' : '#11111106',
-    }]} />}
     {showUser && (following || !!username) && <Pressable accessibilityRole="button"
       onPress={() => article.userId && router.push({ pathname: '/user/[id]', params: { id: String(article.userId) } })}
       style={({ pressed }) => [styles.user, stackedByline && styles.profileUser,
@@ -274,7 +270,7 @@ export function ArticleCard({
     </View>
   </View>
   return <ArticleDetailLink articleId={article.articleId} feed={feed} recommId={recommId} onOpen={prepareArticle} renderCard={card}>
-    <Pressable testID={`article-open-${article.articleId}`} onPressIn={() => setContentPressed(true)} onPressOut={() => setContentPressed(false)}
+    <Pressable testID={`article-open-${article.articleId}`}
       accessibilityRole="button" accessibilityLabel={title || excerpt?.slice(0, 80) || t('查看文章', 'View article')}>
       <View pointerEvents="none" style={!large && styles.row}>
         <View style={styles.preview}>
