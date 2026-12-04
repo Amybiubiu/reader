@@ -41,17 +41,20 @@ export function SessionProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     let active = true
     const revision = sessionRevision.current
-    const start = readCachedSessionUser().then((cached) => {
+    const hydrated = readCachedSessionUser().then((cached) => {
       if (!active || revision !== sessionRevision.current) return
       if (cached) {
         setProfileViewer(cached.userId)
         setUser(cached)
         setReady(true)
       }
-      return refresh()
-    }).catch(() => {})
+    })
+    const refreshWhenReady = () => {
+      void hydrated.then(() => { if (active) return refresh() }).catch(() => {})
+    }
+    refreshWhenReady()
     const foreground = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void start.then(() => active && refresh()).catch(() => {})
+      if (state === 'active') refreshWhenReady()
     })
     void AsyncStorage.getItem(fontKey).then((saved) => {
       if (saved === 'medium' || saved === 'large') setFontState(saved)
