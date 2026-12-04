@@ -17,7 +17,7 @@ import { isOfflineReadingSupported } from '../learning/store'
 
 const dismissDuration = 280
 const entranceRowCount = 6
-const entranceStagger = 80
+const entranceRowDuration = 150
 const entranceOffset = 16
 const articleKey = (item: Article) => String(item.articleId)
 const usesPlatformRefresh = Platform.OS !== 'ios'
@@ -276,8 +276,8 @@ function useFeedEntrance(items: Article[], reduceMotion: boolean) {
       setFinished(true)
       return
     }
-    const animation = Animated.parallel(Array.from(progressByArticle.values(), (progress, index) => Animated.timing(progress, {
-      toValue: 1, duration: 300, delay: index * entranceStagger, easing: Easing.out(Easing.quad),
+    const animation = Animated.sequence(Array.from(progressByArticle.values(), (progress) => Animated.timing(progress, {
+      toValue: 1, duration: entranceRowDuration, easing: Easing.out(Easing.quad),
       useNativeDriver: Platform.OS !== 'web', isInteraction: false,
     })))
     animation.start(({ finished }) => { if (finished) setFinished(true) })
