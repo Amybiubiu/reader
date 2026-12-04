@@ -15,6 +15,8 @@ import { NativeGlassProvider } from '../lib/useNativeGlass'
 
 export const unstable_settings = { initialRouteName: '(tabs)' }
 
+const hasNativeContentBackswipe = Platform.OS === 'ios' && Number.parseInt(String(Platform.Version), 10) >= 26
+
 void SplashScreen.preventAutoHideAsync().catch(() => {})
 
 export default function Root() {
@@ -64,7 +66,7 @@ function AppNavigation() {
         <Stack.Screen name="my" options={{ headerShown: false, fullScreenGestureEnabled: false }} />
         <Stack.Screen name="post/[id]" options={({ route }) => ({
           headerShown: false,
-          fullScreenGestureEnabled: true,
+          fullScreenGestureEnabled: hasNativeContentBackswipe,
           ...(route.params && 'articleFade' in route.params && route.params.articleFade === '1' && {
             animation: 'fade',
             animationDuration: 120,

@@ -423,24 +423,28 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
   @available(iOS 16.0, *)
   private func vocabularyMenu(for range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
     guard let addVocabularyTitle, let hit = vocabularyHit(for: range) else { return nil }
-    let action = UIAction(title: addVocabularyTitle, image: UIImage(systemName: "magnifyingglass")) { [weak self] _ in
+    var nativeTitle: String?
+    let remaining = excludingSystemLookup(suggestedActions, nativeTitle: &nativeTitle)
+    let action = UIAction(title: nativeTitle ?? addVocabularyTitle, image: UIImage(systemName: "magnifyingglass")) { [weak self] _ in
       self?.reader.selectedTextRange = nil
       self?.onVocabularyAction(hit)
     }
-    return UIMenu(children: [action] + excludingSystemLookup(suggestedActions))
+    return UIMenu(children: [action] + remaining)
   }
 
-  private func excludingSystemLookup(_ elements: [UIMenuElement]) -> [UIMenuElement] {
+  private func excludingSystemLookup(_ elements: [UIMenuElement], nativeTitle: inout String?) -> [UIMenuElement] {
     elements.compactMap { element in
       if let command = element as? UICommand {
         switch NSStringFromSelector(command.action) {
-        case "lookup:", "_lookup:", "define:", "_define:": return nil
+        case "lookup:", "_lookup:", "define:", "_define:":
+          if nativeTitle == nil && !command.title.isEmpty { nativeTitle = command.title }
+          return nil
         default: return command
         }
       }
       guard let menu = element as? UIMenu, !menu.children.isEmpty else { return element }
       // UIKit groups Find Selection and Translate with Look Up. Keep the other commands.
-      let remaining = excludingSystemLookup(menu.children)
+      let remaining = excludingSystemLookup(menu.children, nativeTitle: &nativeTitle)
       return remaining.isEmpty ? nil : menu.replacingChildren(remaining)
     }
   }

@@ -13,8 +13,6 @@ const screens = dirname(require.resolve('react-native-screens/package.json'))
 const nativeScreen = join(screens, 'ios', 'RNSScreen.mm')
 const nativeStack = join(screens, 'ios', 'RNSScreenStack.mm')
 const interactionKey = 'sel_getUid("reedArticleZoomInteraction")'
-patch(nativeScreen, '#import <UIKit/UIKit.h>', '#import <UIKit/UIKit.h>\n#import <objc/runtime.h>')
-patch(nativeStack, '#import "RNSDefines.h"', '#import <objc/runtime.h>\n\n#import "RNSDefines.h"')
 const stackShield = `    if (![self isPresentedAsNativeModal]) {
       [RNSScreenView.viewInteractionManagerInstance disableInteractionsForSubtreeWith:self.reactSuperview];
     }`
@@ -45,25 +43,29 @@ const interactiveZoomAwareShield = zoomAwareShield.replace(
           objc_getAssociatedObject(controller.navigationController, ${interactionKey}) != nil ||
           controller.preferredTransition != nil ||`,
 )
-patch(nativeScreen, stackShield, interactiveZoomAwareShield, [zoomAwareShield, previousZoomAwareShield])
+patch(nativeScreen, stackShield, zoomAwareShield, [interactiveZoomAwareShield, previousZoomAwareShield])
 
-const chooseStackAnimator = `  if (screen != nil &&
-      // when preventing the native dismiss with back button, we have to return the animator.`
-patch(nativeStack, chooseStackAnimator, `  if (operation == UINavigationControllerOperationPop) {
+// Remove the old custom navigation animator from previously patched installs.
+const previousStack = readFileSync(nativeStack, 'utf8')
+if (previousStack.includes('reedArticleZoomInteraction')) {
+  const stockStack = previousStack
+    .replace('#import <objc/runtime.h>\n\n#import "RNSDefines.h"', '#import "RNSDefines.h"')
+    .replace(`  if (operation == UINavigationControllerOperationPop) {
     id<UIViewControllerAnimatedTransitioning> reedAnimator = objc_getAssociatedObject(fromVC, ${interactionKey});
     if (reedAnimator != nil && !shouldCancelDismiss) {
       return reedAnimator;
     }
   }
-${chooseStackAnimator}`)
-
-const chooseInteraction = `  RNSScreenView *fromView = [_controller.transitionCoordinator viewForKey:UITransitionContextFromViewKey];`
-patch(nativeStack, chooseInteraction, `  id<UIViewControllerInteractiveTransitioning> reedDriver =
+`, '')
+    .replace(`  id<UIViewControllerInteractiveTransitioning> reedDriver =
       objc_getAssociatedObject(animationController, ${interactionKey});
   if (reedDriver != nil) {
     return reedDriver;
   }
-${chooseInteraction}`)
+`, '')
+  if (stockStack.includes('reedArticleZoomInteraction')) throw new Error(`Review the Reed zoom patch for ${nativeStack}.`)
+  writeFileSync(nativeStack, stockStack)
+}
 
 const router = dirname(require.resolve('expo-router/package.json'))
 const linkPreview = join(router, 'ios', 'LinkPreview')
@@ -101,7 +103,17 @@ const strictDirectionCheck = `            if rect.horizontalOnly == true {
               guard inward > abs(velocity.dy) else { return false }
             }
 ${checkLocation}`
-patch(transition, checkLocation, preferArticlePan, [looseDirectionCheck, strictDirectionCheck,
+const allowNativeContentSwipe = `            if rect.horizontalOnly == true {
+              // UIKit's content backswipe decides the initial direction. Preserve
+              // its undecided probe and avoid its separate vertical zoom dismissal.
+              let velocity = context.velocity
+              let inward = rect.minX == nil ? velocity.dx : -velocity.dx
+              if velocity.dx != 0 || velocity.dy != 0 {
+                guard inward > 0 && inward >= abs(velocity.dy) * 0.7 else { return false }
+              }
+            }
+${checkLocation}`
+patch(transition, checkLocation, allowNativeContentSwipe, [preferArticlePan, looseDirectionCheck, strictDirectionCheck,
   strictDirectionCheck.replace('guard inward', 'guard context.willBegin, inward')])
 
 const alignmentProvider = `        options.alignmentRectProvider = { context in
@@ -179,31 +191,20 @@ if (previousLanding.includes('ReedZoomLandingView')) {
   writeFileSync(transition, restored)
 }
 
-// Insert the Swift animator into Expo Router's existing native target.
-const contentSwipe = readFileSync(join(__dirname, 'ios', 'ReedZoomContentSwipe.swift'), 'utf8').trimEnd()
-const swipeMember = `  private let reedContentSwipe = ReedZoomContentSwipe()
-  private let reedZoomSourceProxy = ReedZoomSourceProxy()`
-const installedSwipe = readFileSync(transition, 'utf8').match(
-  /^private (?:let reedArticleZoomInteraction|final class ReedZoomContent(?:Pan|Swipe))[^]*?^  private let reedContentSwipe = ReedZoomContentSwipe\(\)(?:\n  private let reedZoomSourceProxy = ReedZoomSourceProxy\(\))?/m,
+// UIKit animates the detail; the proxy keeps the real card out of UIKit's source opacity changes.
+const sourceProxy = readFileSync(join(__dirname, 'ios', 'ReedZoomSourceProxy.swift'), 'utf8').trimEnd()
+const sourceProxyMember = '  private let reedZoomSourceProxy = ReedZoomSourceProxy()'
+const installedZoomHelpers = readFileSync(transition, 'utf8').match(
+  /^private (?:let reedArticleZoomInteraction|final class ReedZoom(?:ContentPan|ContentSwipe|SourceProxy))[\s\S]*?^  private let reed(?:ContentSwipe = ReedZoomContentSwipe\(\)(?:\n  private let reedZoomSourceProxy = ReedZoomSourceProxy\(\))?|ZoomSourceProxy = ReedZoomSourceProxy\(\))/m,
 )?.[0]
-patch(transition, zoomEnabler, `${contentSwipe}\n\n${zoomEnabler}\n${swipeMember}`, installedSwipe ?? zoomEnabler)
+patch(transition, zoomEnabler, `${sourceProxy}\n\n${zoomEnabler}\n${sourceProxyMember}`, installedZoomHelpers ?? zoomEnabler)
 
 const configureZoom = `      if #available(iOS 18.0, *) {
         let options = UIViewController.Transition.ZoomOptions()`
-const previousConfigureZoom = `      if #available(iOS 18.0, *) {
-        reedContentSwipe.configure(controller: controller, bounds: dismissalBoundsRect)
-        let options = UIViewController.Transition.ZoomOptions()`
-const configureRealSource = `      if #available(iOS 18.0, *) {
-        reedContentSwipe.configure(controller: controller, bounds: dismissalBoundsRect) { [weak self] in
-          self?.resolveZoomSource()
-        }
-        let options = UIViewController.Transition.ZoomOptions()`
-patch(transition, configureZoom, `      if #available(iOS 18.0, *) {
-        reedContentSwipe.configure(controller: controller, bounds: dismissalBoundsRect) { [weak self] in
-          self?.reedZoomSourceProxy.clear()
-          return self?.resolveZoomSource()
-        }
-        let options = UIViewController.Transition.ZoomOptions()`, [configureRealSource, previousConfigureZoom])
+const customSwipeConfiguration = readFileSync(transition, 'utf8').match(
+  /^      if #available\(iOS 18.0, \*\) \{\n        reedContentSwipe\.configure[^\n]*\n(?:[ \t]*(?:self\?|return|\})[^\n]*\n)*        let options = UIViewController\.Transition\.ZoomOptions\(\)/m,
+)?.[0]
+if (customSwipeConfiguration) patch(transition, customSwipeConfiguration, configureZoom)
 
 const previousZoomSource = `        controller.preferredTransition = .zoom(options: options) { _ in
           let sourceInfo = self.sourceRepository?.getSource(
@@ -254,20 +255,20 @@ const enablerDidMove = `        self.setupZoomTransition()
   }
 
   private func setupZoomTransition()`
-const previousEnablerDidMove = `        self.setupZoomTransition()
-      }
-    } else {
+const previousEnablerDidMove = [
+  `    } else {
       reedContentSwipe.configure(controller: nil, bounds: nil)
-    }
-  }
-
-  private func setupZoomTransition()`
-patch(transition, enablerDidMove, `        self.setupZoomTransition()
-      }
-    } else {
+    }`,
+  `    } else {
       reedZoomSourceProxy.clear()
       reedContentSwipe.configure(controller: nil, bounds: nil)
+    }`,
+].map((cleanup) => enablerDidMove.replace('    }\n  }', `${cleanup}\n  }`))
+patch(transition, enablerDidMove, enablerDidMove.replace('    }\n  }', `    } else {
+      reedZoomSourceProxy.clear()
     }
-  }
+  }`), previousEnablerDidMove)
 
-  private func setupZoomTransition()`, previousEnablerDidMove)
+if (readFileSync(transition, 'utf8').includes('reedContentSwipe')) {
+  throw new Error(`Review the Reed zoom migration for ${transition}.`)
+}

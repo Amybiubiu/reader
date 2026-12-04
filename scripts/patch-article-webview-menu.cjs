@@ -13,23 +13,43 @@ const menuIdentifierRemoval = `      if (vocabularyItem && builder.system == UIM
 const removeDictionaryCommand = `        [builder replaceChildrenOfMenuForIdentifier:UIMenuRoot fromChildrenBlock:^NSArray<UIMenuElement *> *(NSArray<UIMenuElement *> *children) {
           return ReedMenuChildrenWithoutLookup(children);
         }];`
-const lookupReplacement = `      if (vocabularyItem && builder.system == UIMenuSystem.contextSystem) {
+const previousLookupReplacement = `      if (vocabularyItem && builder.system == UIMenuSystem.contextSystem) {
 ${removeDictionaryCommand}
         __weak RNCWKWebView *webView = self;`
 const previousCommandRemoval = menuIdentifierRemoval.replace('        __weak', `${removeDictionaryCommand}\n        __weak`)
+const lookupReplacement = previousLookupReplacement.replace(removeDictionaryCommand, `        NSString *lookupTitle = ReedDictionaryLookupTitle([builder menuForIdentifier:UIMenuRoot].children)
+            ?: vocabularyItem[@"label"];
+${removeDictionaryCommand}`)
+const previousActionTitle = 'UIAction *lookup = [UIAction actionWithTitle:vocabularyItem[@"label"]'
+const actionTitle = 'UIAction *lookup = [UIAction actionWithTitle:lookupTitle'
 const responderAction = `- (BOOL)canPerformAction:(SEL)action
               withSender:(id)sender{`
 const lookupActionGuard = `${responderAction}
   if (ReedArticleSelectionMenuItem(self.menuItems) && ReedIsDictionaryLookup(action)) {
       return NO;
   }`
+const dictionaryTitleHelper = `static NSString *ReedDictionaryLookupTitle(NSArray<UIMenuElement *> *children) API_AVAILABLE(ios(13.0)) {
+  for (UIMenuElement *element in children) {
+    if ([element isKindOfClass:UICommand.class] && ReedIsDictionaryLookup(((UICommand *)element).action) && element.title.length) {
+      return element.title;
+    }
+    if ([element isKindOfClass:UIMenu.class]) {
+      NSString *title = ReedDictionaryLookupTitle(((UIMenu *)element).children);
+      if (title) return title;
+    }
+  }
+  return nil;
+}`
+const dictionaryFilterStart = 'static NSArray<UIMenuElement *> *ReedMenuChildrenWithoutLookup'
 const menuHelpers = `static BOOL ReedIsDictionaryLookup(SEL action) {
   NSString *selector = NSStringFromSelector(action);
   return [selector isEqualToString:@"lookup:"] || [selector isEqualToString:@"_lookup:"]
       || [selector isEqualToString:@"define:"] || [selector isEqualToString:@"_define:"];
 }
 
-static NSArray<UIMenuElement *> *ReedMenuChildrenWithoutLookup(NSArray<UIMenuElement *> *children) API_AVAILABLE(ios(13.0)) {
+${dictionaryTitleHelper}
+
+${dictionaryFilterStart}(NSArray<UIMenuElement *> *children) API_AVAILABLE(ios(13.0)) {
   NSMutableArray<UIMenuElement *> *remaining = [NSMutableArray array];
   for (UIMenuElement *element in children) {
     if ([element isKindOfClass:UICommand.class] && ReedIsDictionaryLookup(((UICommand *)element).action)) {
@@ -56,13 +76,18 @@ function replace(original, patched) {
 }
 
 if (source.includes(marker)) {
-  if (source.includes(previousCommandRemoval)) {
-    replace(previousCommandRemoval, lookupReplacement)
-    writeFileSync(file, source)
-  } else if (!source.includes(lookupReplacement)) {
-    replace(source.includes(menuIdentifierRemoval) ? menuIdentifierRemoval : previousMenuInsertion, lookupReplacement)
-    replace('- (NSString *)stringFromAction', `${menuHelpers}\n\n- (NSString *)stringFromAction`)
-    replace(responderAction, lookupActionGuard)
+  if (!source.includes(lookupReplacement)) {
+    const oldInsertion = [previousCommandRemoval, previousLookupReplacement, menuIdentifierRemoval, previousMenuInsertion]
+      .find((candidate) => source.includes(candidate))
+    if (!oldInsertion) throw new Error('Review the Reed article selection menu patch for this react-native-webview version.')
+    replace(oldInsertion, lookupReplacement)
+    if (source.includes(dictionaryFilterStart)) {
+      replace(dictionaryFilterStart, `${dictionaryTitleHelper}\n\n${dictionaryFilterStart}`)
+    } else {
+      replace('- (NSString *)stringFromAction', `${menuHelpers}\n\n- (NSString *)stringFromAction`)
+      replace(responderAction, lookupActionGuard)
+    }
+    replace(previousActionTitle, actionTitle)
     writeFileSync(file, source)
   }
   process.exit(0)
@@ -99,7 +124,7 @@ replace(`    if (@available(iOS 16.0, *)) {
     [super buildMenuWithBuilder:builder];
     if (@available(iOS 16.0, *)) {
 ${lookupReplacement}
-        UIAction *lookup = [UIAction actionWithTitle:vocabularyItem[@"label"]
+        ${actionTitle}
                                              image:nil
                                         identifier:@"com.reeddaily.vocabulary-lookup"
                                            handler:^(__unused UIAction *action) {
