@@ -30,7 +30,7 @@ import { getPostGlossary, postReadingId, type PostFeed, type PostWordHit } from 
 import { usePostDetail } from '../../learning/usePostDetail'
 import { postReadingPosition, readingScrollOffset, resumePostReading, usePostReadingData } from '../../learning/usePostReading'
 import { useReadingCheckpoint } from '../../learning/useReadingCheckpoint'
-import { ApiError, api, assertSuccess, message, origin, streamEvents, webUrl, type Article, type Comment } from '../../lib/api'
+import { ApiError, api, assertSuccess, message, origin, streamEvents, webUrl, type Comment } from '../../lib/api'
 import { looksLikeArticleHtml, prepareArticleBody } from '../../lib/article-body'
 import { extractEnglishSummary, isEnglishArticle } from '../../lib/article-summary'
 import { nextArticleReaction } from '../../lib/articleReactions'
@@ -1021,11 +1021,15 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   </NativeMenuButton>
   const titleContent = title ? <Text accessibilityRole="header" dynamicTypeRamp="headline" lineBreakStrategyIOS="standard" selectable={!!article}
     style={[styles.title, { color: titleColor, fontSize: titleSize, lineHeight: titleSize * 1.4 }]}>{title}</Text> : undefined
-  const actionSurface = (pressed = false) => glass
-    ? <GlassControlSurface radius={actionRadius} style={styles.footerSurface} pressed={pressed} />
-    : <View pointerEvents="none" style={[styles.footerSurface, {
+  const actionSurface = (pressed: boolean, round = false) => glass
+    ? <GlassControlSurface radius={actionRadius} style={[styles.footerSurface, round && styles.roundFooterSurface]} pressed={pressed} />
+    : <View pointerEvents="none" style={[styles.footerSurface, round && styles.roundFooterSurface, {
       backgroundColor: p.raised, borderColor: p.border, borderWidth: StyleSheet.hairlineWidth,
     }]} />
+  const readingActions = reading.data?.feed ? [
+    { item: reading.data.previous, direction: 'previous', icon: 'back', label: t('上一篇', 'Previous article') },
+    { item: reading.data.next, direction: 'next', icon: 'forward', label: t('下一篇', 'Next article') },
+  ] as const : []
   const likeCount = article?.likeCnt ? formatLikeCount(article.likeCnt, locale) : undefined
   const likeColor = article?.liked ? articleLikeRed : p.foreground
   const activeDraft = editorViewer.current === viewerId ? draft : ''
@@ -1240,8 +1244,6 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
               </Text>
             </View>}
           </View>
-          {!awaitingFirstBodyLayout && reading.data && <ArticleReadingNavigation
-            previous={reading.data.previous} next={reading.data.next} insets={articleInsets} onOpen={switchArticle} />}
           {!localOnly && !awaitingFirstBodyLayout && <ArticleDiscussion comments={comments} user={user} articleAuthorId={article.userId ?? authorId}
             activeCommentId={hasPostedComment ? postedComment : activeCommentId} anchor={commentAnchor}
             onAnchorLayout={hasPostedComment ? positionPostedComment : jump}
@@ -1287,6 +1289,18 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
             </View>
           </>}
         </Pressable>
+        {readingActions.map(({ item, direction, icon, label }) => <Pressable key={direction}
+          testID={`article-reading-${direction}`} accessibilityRole="button"
+          accessibilityLabel={item?.title ? `${label} · ${item.title}` : label}
+          accessibilityState={{ disabled: !item }} disabled={!item}
+          onPress={item ? () => switchArticle(item.articleId) : undefined} style={styles.footerReadingButton}>
+          {({ pressed }) => <>
+            {actionSurface(pressed, true)}
+            <View pointerEvents="none" style={pressed && styles.pushPressed}>
+              <ReedGlyph name={icon} size={20} color={item ? p.foreground : p.tertiary} />
+            </View>
+          </>}
+        </Pressable>)}
       </View>
     </View>}
     {!!copyNotice && <View pointerEvents="none" style={styles.noticeContainer}>
@@ -1334,34 +1348,6 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   </Page>
 }
 
-function ArticleReadingNavigation({ previous, next, insets, onOpen }: {
-  previous?: Article
-  next?: Article
-  insets: { paddingLeft: number; paddingRight: number }
-  onOpen: (id: number) => void
-}) {
-  const p = usePalette()
-  const { t } = useI18n()
-  if (!previous && !next) return null
-  const items = [
-    { item: previous, direction: 'previous', icon: 'back', label: t('上一篇', 'Previous article') },
-    { item: next, direction: 'next', icon: 'forward', label: t('下一篇', 'Next article') },
-  ] as const
-  return <View style={[styles.readingNavigation, insets, { borderColor: p.border }]}>
-    {items.map(({ item, direction, icon, label }) => item ? <Pressable key={direction}
-      testID={`article-reading-${direction}`} accessibilityRole="button"
-      accessibilityLabel={item.title ? `${label} · ${item.title}` : label}
-      onPress={() => onOpen(item.articleId)}
-      style={({ pressed }) => [styles.readingLink, direction === 'next' && styles.readingLinkNext, pressed && styles.fadePressed]}>
-      <ReedGlyph name={icon} size={15} color={p.green} />
-      <View style={styles.readingLinkText}>
-        <Text style={[styles.readingLinkLabel, { color: p.green }]}>{label}</Text>
-        {!!item.title && <Text numberOfLines={2} style={styles.readingLinkTitle}>{item.title}</Text>}
-      </View>
-    </Pressable> : <View key={direction} style={styles.readingLink} />)}
-  </View>
-}
-
 const styles = StyleSheet.create({
   sheet: { ...StyleSheet.absoluteFillObject },
   sheetContent: { flex: 1 },
@@ -1395,12 +1381,6 @@ const styles = StyleSheet.create({
   pendingAuthor: { width: 90, height: 12, borderRadius: 4 },
   scrollContent: { alignSelf: 'center', width: '100%', maxWidth: 768 },
   article: { paddingTop: 9, paddingBottom: 10 },
-  readingNavigation: { flexDirection: 'row', gap: 16, borderTopWidth: StyleSheet.hairlineWidth, paddingVertical: 6 },
-  readingLink: { flex: 1, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  readingLinkNext: { flexDirection: 'row-reverse' },
-  readingLinkText: { minWidth: 0, flexShrink: 1, gap: 2 },
-  readingLinkLabel: { fontSize: 13, fontWeight: '600' },
-  readingLinkTitle: { fontSize: 13 },
   pending: { paddingHorizontal: 12, paddingVertical: 9, marginBottom: 5, borderRadius: 8, overflow: 'hidden',
     backgroundColor: '#f5a62314', fontSize: 13, lineHeight: 18, textAlign: 'center' },
   title: { fontWeight: '600', marginBottom: 6 },
@@ -1412,7 +1392,9 @@ const styles = StyleSheet.create({
   commentPill: { flex: 1, minWidth: 0, height: actionHeight, paddingHorizontal: 14, justifyContent: 'center' },
   commentLabel: { fontSize: 15, fontWeight: '500' },
   footerSurface: { position: 'absolute', top: actionSurfaceInset, bottom: actionSurfaceInset, left: 0, right: 0, borderRadius: actionRadius },
+  roundFooterSurface: { left: actionSurfaceInset, right: actionSurfaceInset },
   footerButton: { height: actionHeight, minWidth: 52, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
+  footerReadingButton: { width: actionHeight, height: actionHeight, alignItems: 'center', justifyContent: 'center' },
   footerLike: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   likeCount: { fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },
   follow: { minWidth: 60, minHeight: 26, paddingHorizontal: 10, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
