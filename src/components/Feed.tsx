@@ -16,6 +16,9 @@ import { useI18n } from '../lib/i18n'
 import { isOfflineReadingSupported } from '../learning/store'
 
 const dismissDuration = 280
+const entranceRowCount = 6
+const entranceStagger = 80
+const entranceOffset = 16
 const articleKey = (item: Article) => String(item.articleId)
 const usesPlatformRefresh = Platform.OS !== 'ios'
 const noReactions = new Map<number, ArticleReaction>()
@@ -59,6 +62,7 @@ export const Feed = memo(function Feed({
   currentViewer.current = viewerId
   const reactions = reacting?.viewerId === viewerId ? reacting?.rows ?? noReactions : noReactions
   const reduceMotion = useReduceMotion()
+  const { progressByArticle, entranceActive } = useFeedEntrance(feed.items, reduceMotion)
   const voting = useRef(new Map<number, AbortController>())
   const seen = useRef(new Set<number>())
   const viewable = useRef<{ recommId?: string; itemIds: number[] }>({ itemIds: [] })
@@ -203,8 +207,9 @@ export const Feed = memo(function Feed({
     const optimistic = reactions.get(item.articleId)
     return <FeedRow article={optimistic ? { ...item, ...optimistic } : item} first={index === 0}
       kind={kind} homeFeed={homeFeed} following={following} recommId={recommId}
-      leaving={leaving.has(item.articleId)} reduceMotion={reduceMotion} onVote={vote} />
-  }, [following, homeFeed, kind, leaving, reactions, recommId, reduceMotion, vote])
+      leaving={leaving.has(item.articleId)} reduceMotion={reduceMotion} onVote={vote}
+      entranceProgress={progressByArticle?.get(item.articleId)} entranceActive={entranceActive} />
+  }, [entranceActive, following, homeFeed, kind, leaving, progressByArticle, reactions, recommId, reduceMotion, vote])
 
   const nearEnd = useCallback(() => {
     if (feed.error || !feed.items.length) return
@@ -257,6 +262,30 @@ export const Feed = memo(function Feed({
   </View>
 })
 
+function useFeedEntrance(items: Article[], reduceMotion: boolean) {
+  const [progressByArticle, setProgressByArticle] = useState<ReadonlyMap<number, Animated.Value>>()
+  const [finished, setFinished] = useState(false)
+  if (!progressByArticle && items.length) {
+    // Capture row IDs before the first cards mount so recycled or appended rows stay visible.
+    setProgressByArticle(new Map(reduceMotion ? [] : items.slice(0, entranceRowCount)
+      .map(({ articleId }) => [articleId, new Animated.Value(0)])))
+  }
+  useEffect(() => {
+    if (!progressByArticle?.size || finished) return
+    if (reduceMotion) {
+      setFinished(true)
+      return
+    }
+    const animation = Animated.parallel(Array.from(progressByArticle.values(), (progress, index) => Animated.timing(progress, {
+      toValue: 1, duration: 300, delay: index * entranceStagger, easing: Easing.out(Easing.quad),
+      useNativeDriver: Platform.OS !== 'web', isInteraction: false,
+    })))
+    animation.start(({ finished }) => { if (finished) setFinished(true) })
+    return () => animation.stop()
+  }, [finished, progressByArticle, reduceMotion])
+  return { progressByArticle, entranceActive: !reduceMotion && !finished }
+}
+
 function FollowingFilterNotice() {
   const { t } = useI18n()
   const p = usePalette()
@@ -265,7 +294,9 @@ function FollowingFilterNotice() {
   </Text>
 }
 
-const FeedRow = memo(function FeedRow({ article, first, kind, homeFeed, following, recommId, leaving, reduceMotion, onVote }: {
+const FeedRow = memo(function FeedRow({ article, first, kind, homeFeed, following, recommId, leaving, reduceMotion, onVote,
+  entranceProgress, entranceActive,
+}: {
   article: Article
   first: boolean
   kind: FeedKind
@@ -275,12 +306,21 @@ const FeedRow = memo(function FeedRow({ article, first, kind, homeFeed, followin
   leaving: boolean
   reduceMotion: boolean
   onVote: (article: Article, choice: 'like' | 'dislike') => void
+  entranceProgress?: Animated.Value
+  entranceActive: boolean
 }) {
   const display = leaving ? { ...article, disliked: true, liked: false,
     likeCnt: Math.max(0, (article.likeCnt || 0) - Number(!!article.liked)) } : article
   const card = <ArticleCard article={display} recommId={recommId} first={first} feed={kind} homeFeed={homeFeed} following={following}
     onVote={(choice) => onVote(article, choice)} />
-  return homeFeed === 'discover' ? <DiscoverCard leaving={leaving} reduceMotion={reduceMotion}>{card}</DiscoverCard> : card
+  const row = homeFeed === 'discover' ? <DiscoverCard leaving={leaving} reduceMotion={reduceMotion}>{card}</DiscoverCard> : card
+  if (!entranceProgress) return row
+  // Keep the card mounted when the entrance releases its native opacity and transform.
+  const entranceStyle = entranceActive ? {
+    opacity: entranceProgress,
+    transform: [{ translateY: entranceProgress.interpolate({ inputRange: [0, 1], outputRange: [entranceOffset, 0] }) }],
+  } : undefined
+  return <Animated.View collapsable={false} style={entranceStyle}>{row}</Animated.View>
 })
 
 function DiscoverCard({ leaving, reduceMotion, children }: { leaving: boolean; reduceMotion: boolean; children: ReactNode }) {

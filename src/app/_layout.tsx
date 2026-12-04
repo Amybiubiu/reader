@@ -63,7 +63,7 @@ function AppNavigation() {
         <Stack.Screen name="my" options={{ headerShown: false, fullScreenGestureEnabled: false }} />
         <Stack.Screen name="post/[id]" options={({ route }) => ({
           headerShown: false,
-          fullScreenGestureEnabled: false,
+          fullScreenGestureEnabled: true,
           ...(route.params && 'articleFade' in route.params && route.params.articleFade === '1' && {
             animation: 'fade',
             animationTypeForReplace: 'push',

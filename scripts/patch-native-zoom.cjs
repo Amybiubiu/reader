@@ -67,18 +67,21 @@ const oldDirectionCheck = directionCheck.replace('guard inward', 'guard context.
 patch(transition, checkLocation, directionCheck, oldDirectionCheck)
 
 const enabler = 'class LinkZoomTransitionEnabler: LinkZoomExpoView {'
-patch(transition, enabler, `private final class ReedZoomReturnAnchor: UIView {}
+const returnEnabler = `private final class ReedZoomReturnAnchor: UIView {}
 
 ${enabler}
-  private var returnTransitionStarted = false`)
+  private var returnTransitionStarted = false`
+patch(transition, enabler, `private final class ReedZoomAnchor: UIView {}
+
+${enabler}`, returnEnabler)
 
 patch(transition,
-  '        controller.preferredTransition = .zoom(options: options) { _ in',
-  '        controller.preferredTransition = .zoom(options: options) { [weak navigation = controller.navigationController] context in')
+  '        controller.preferredTransition = .zoom(options: options) { [weak navigation = controller.navigationController] context in',
+  '        controller.preferredTransition = .zoom(options: options) { _ in')
 const sourceReturn = `          return view
         }
         return`
-patch(transition, sourceReturn, `          let zoomed = context.zoomedViewController
+const returnWithHandoff = `          let zoomed = context.zoomedViewController
           let coordinator = zoomed.transitionCoordinator
           if !self.returnTransitionStarted, zoomed.isMovingFromParent || coordinator?.viewController(forKey: .from) === zoomed {
             self.returnTransitionStarted = true
@@ -99,4 +102,13 @@ patch(transition, sourceReturn, `          let zoomed = context.zoomedViewContro
             view.addSubview(anchor)
             return anchor
           }
-${sourceReturn}`)
+${sourceReturn}`
+patch(transition, sourceReturn, `          // Give UIKit the card geometry without letting it hide the live card.
+          if let anchor = view.subviews.first(where: { $0 is ReedZoomAnchor }) { return anchor }
+          let anchor = ReedZoomAnchor(frame: view.bounds)
+          anchor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+          anchor.isUserInteractionEnabled = false
+          view.addSubview(anchor)
+          return anchor
+        }
+        return`, returnWithHandoff)

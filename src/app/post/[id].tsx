@@ -2,8 +2,8 @@ import { useIsFocused, usePreventRemove } from '@react-navigation/native'
 import * as Clipboard from 'expo-clipboard'
 import { randomUUID } from 'expo-crypto'
 import { Image } from 'expo-image'
-import { router, useFocusEffect, useLocalSearchParams, useNavigation, usePreventZoomTransitionDismissal } from 'expo-router'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, router, useFocusEffect, useLocalSearchParams, useNavigation, usePreventZoomTransitionDismissal } from 'expo-router'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert, Animated, BackHandler, I18nManager, Keyboard, Platform, Pressable, ScrollView,
   StyleSheet, TextInput, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent,
@@ -53,6 +53,7 @@ type Folder = { id: number; name: string }
 type PostParams = {
   id: string; recommId?: string; commentId?: string; comments?: string; feed?: PostFeed
   word?: string; character?: string; paragraph?: string; sourceOffsetY?: string; edition?: 'original' | 'translated'
+  articleFade?: string
 }
 type TranslationMode = 'auto' | 'original' | 'requested' | 'translated'
 type TranslationReply = { articleId: number; viewerId?: number; attempt: number; title?: string; content?: string }
@@ -98,7 +99,7 @@ export default function Post() {
   return <ArticleScreen key={JSON.stringify([params.id, params.word, params.character])} {...params} preferences={preferences} />
 }
 
-function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed,
+function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed, articleFade,
   word, character, paragraph, sourceOffsetY, edition: sourceEdition, preferences }: PostParams & {
   preferences: ReadingPreferences
 }) {
@@ -438,13 +439,16 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     }
     saveReadingOffset(offset)
   }
-  // Keep the native zoom interactive while leaving normal reading gestures to the reader.
-  const backEdgeWidth = 38
-  const edgeSwipeBounds = I18nManager.isRTL
-    ? { minX: width - Math.max(backEdgeWidth, right), horizontalOnly: true }
-    : { maxX: Math.max(backEdgeWidth, left), horizontalOnly: true }
-  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: browserVisible || composer || gallery
-    ? { maxX: 0, maxY: 0 } : edgeSwipeBounds })
+  const swipeBackBlocked = browserVisible || composer || !!gallery || !!lookup
+  // The native zoom patch uses the bounded side to pick the horizontal back direction.
+  const swipeBounds = I18nManager.isRTL
+    ? { minX: 0, horizontalOnly: true }
+    : { maxX: width, horizontalOnly: true }
+  useLayoutEffect(() => {
+    if (Platform.OS === 'ios') navigation.setOptions({ gestureEnabled: !swipeBackBlocked })
+  }, [navigation, swipeBackBlocked])
+  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: swipeBackBlocked
+    ? { maxX: 0, maxY: 0 } : swipeBounds })
   usePreventRemove(browserVisible, closeBrowser)
   useEffect(() => {
     if (fromCache || !focused || !preloadUrl || browserUrl || preloadedUrl === preloadUrl || waitingForAutoTranslation
@@ -1125,6 +1129,9 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   </View>
 
   return <Page>
+    {articleFade !== '1' && <Link.AppleZoomTarget>
+      <View collapsable={false} pointerEvents="none" style={[styles.sheet, { top: headerInset, bottom }]} />
+    </Link.AppleZoomTarget>}
     {mountedBrowserUrl && <OriginalArticleBrowser key={`${id}:${mountedBrowserUrl}`} url={mountedBrowserUrl}
       sheetTop={browserSheet.y} sheetTranslation={browserSheet.position} collapsedTop={browserSheet.collapsedTop}
       minimizedTop={browserSheet.minimizedTop} visible={!!browserUrl && browserVisible}
