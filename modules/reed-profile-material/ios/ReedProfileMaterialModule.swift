@@ -21,6 +21,7 @@ public final class ReedProfileMaterialModule: Module {
       return false
     }
     Constant("supportsCompactSwiftUITabs") { true }
+    Constant("floatingTabBarHeight") { Double(tabDockControlSize) }
     Constant("supportsProfileGradient") { true }
     AsyncFunction("sampleSiteArtwork") { (image: SharedRef<UIImage>) -> [Int]? in
       siteArtworkPixels(image.ref)
@@ -76,7 +77,6 @@ public final class ReedProfileMaterialModule: Module {
       Events("onTabSelected", "onPublish")
       Prop("items") { (view: ReedSwiftUITabBarView, items: [ReedTabItem]) in view.items = items }
       Prop("selectedRoute") { (view: ReedSwiftUITabBarView, route: String) in view.selectedRoute = route }
-      Prop("showTitles") { (view: ReedSwiftUITabBarView, show: Bool) in view.showTitles = show }
       Prop("publishTitle") { (view: ReedSwiftUITabBarView, title: String) in view.publishTitle = title }
       Prop("dark") { (view: ReedSwiftUITabBarView, dark: Bool) in view.dark = dark }
       Prop("ink") { (view: ReedSwiftUITabBarView, ink: UIColor) in view.ink = ink }
@@ -303,11 +303,12 @@ struct ReedTabItem: Record, Identifiable {
   @Field var symbol = ""
 }
 
-// Match the separate publish circle to the untransformed compact UIKit platter.
-private let tabDockControlSize: CGFloat = 62
+private let tabDockControlSize: CGFloat = 52
 
 @MainActor
 private final class ReedTabBarState: ObservableObject {
+  @Published var items: [ReedTabItem] = []
+  @Published var selectedRoute = "index"
   @Published var publishTitle = ""
   @Published var ink = UIColor.label
 }
@@ -317,222 +318,139 @@ final class ReedSwiftUITabBarView: ExpoView {
   let onPublish = EventDispatcher()
 
   private let state = ReedTabBarState()
-  private let actionSpace: CGFloat = 75
-  private let buttonSize = tabDockControlSize
-  private let compactPlatterWidth: CGFloat = 274
-  private var tabsHost: UIViewController?
-  private var publishHost: UIViewController?
-  private var dockCenterY: CGFloat {
-    bounds.height - max(48, safeAreaInsets.bottom + 18)
-  }
-  var items: [ReedTabItem] = [] { didSet { updateTabs() } }
-  var selectedRoute = "index" { didSet { updateTabs() } }
-  var showTitles = false { didSet { updateTabs() } }
+  private var host: UIViewController?
+  var items: [ReedTabItem] = [] { didSet { state.items = items } }
+  var selectedRoute = "index" { didSet { state.selectedRoute = selectedRoute } }
   var publishTitle = "" { didSet { state.publishTitle = publishTitle } }
-  var dark = false { didSet {
-    tabsHost?.overrideUserInterfaceStyle = dark ? .dark : .light
-    publishHost?.overrideUserInterfaceStyle = dark ? .dark : .light
-  } }
-  var ink = UIColor.label { didSet {
-    state.ink = ink
-    updateTabs()
-  } }
+  var dark = false { didSet { host?.overrideUserInterfaceStyle = dark ? .dark : .light } }
+  var ink = UIColor.label { didSet { state.ink = ink } }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil {
-      detachHosts()
+    guard window != nil else {
+      host?.willMove(toParent: nil)
+      host?.view.removeFromSuperview()
+      host?.removeFromParent()
+      host = nil
       return
     }
-    attachHosts()
-    setNeedsLayout()
-  }
+    guard #available(iOS 26, *), host == nil, let parent = reactViewController() else { return }
 
-  private func attachHosts() {
-    guard #available(iOS 26, *), window != nil, let parent = reactViewController() else { return }
-    if tabsHost?.parent === parent && publishHost?.parent === parent { return }
-
-    detachHosts()
-    let tabs = ReedSystemTabController { [weak self] route in
+    let controller = UIHostingController(rootView: ReedCompactTabBar(state: state, select: { [weak self] route in
       self?.onTabSelected(["route": route])
-    }
-    tabs.traitOverrides.horizontalSizeClass = .compact
-    tabs.additionalSafeAreaInsets.right = actionSpace
-    tabsHost = tabs
-    updateTabs()
-
-    let publish = UIHostingController(rootView: ReedSystemPublishButton(state: state) { [weak self] in
+    }, publish: { [weak self] in
       self?.onPublish([:])
-    })
-    publish.safeAreaRegions = []
-    publishHost = publish
-
-    for host: UIViewController in [tabs, publish] {
-      host.overrideUserInterfaceStyle = dark ? .dark : .light
-      host.view.backgroundColor = .clear
-      parent.addChild(host)
-      addSubview(host.view)
-      host.didMove(toParent: parent)
-    }
-  }
-
-  private func updateTabs() {
-    guard #available(iOS 26, *), let controller = tabsHost as? ReedSystemTabController else { return }
-    controller.update(items: items, selectedRoute: selectedRoute, showTitles: showTitles, ink: ink)
-  }
-
-  private func detachHosts() {
-    for host in [tabsHost, publishHost].compactMap({ $0 }) {
-      host.willMove(toParent: nil)
-      host.view.removeFromSuperview()
-      host.removeFromParent()
-    }
-    tabsHost = nil
-    publishHost = nil
-  }
-
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    attachHosts()
-    // Let UIKit lay out the platter and selection indicator at their natural height.
-    tabsHost?.view.frame = CGRect(x: -actionSpace, y: 0, width: bounds.width + actionSpace, height: bounds.height)
-    let trailingInset = max(12, (bounds.width - actionSpace - compactPlatterWidth) / 2)
-    publishHost?.view.frame = CGRect(x: bounds.width - buttonSize - trailingInset,
-      y: dockCenterY - buttonSize / 2, width: buttonSize, height: buttonSize)
-  }
-
-  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    return bounds.contains(point) && abs(point.y - dockCenterY) <= buttonSize / 2 + 4
+    }))
+    controller.safeAreaRegions = []
+    controller.overrideUserInterfaceStyle = dark ? .dark : .light
+    parent.addChild(controller)
+    controller.view.backgroundColor = .clear
+    controller.view.frame = bounds
+    controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    addSubview(controller.view)
+    controller.didMove(toParent: parent)
+    host = controller
   }
 }
 
 @available(iOS 26, *)
-private final class ReedSystemTabController: UITabBarController, UITabBarControllerDelegate {
-  private static let routes = [
-    (id: "index", title: "Home", symbol: "house"),
-    (id: "for-you", title: "Topics", symbol: "safari"),
-    (id: "messages", title: "Messages", symbol: "bell"),
-  ]
-  private let select: (String) -> Void
-
-  init(select: @escaping (String) -> Void) {
-    self.select = select
-    super.init(nibName: nil, bundle: nil)
-    mode = .tabBar
-    tabBarMinimizeBehavior = .never
-    delegate = self
-    // The React Native screens remain the content. These controllers own only the system tab bar.
-    setViewControllers(Self.routes.map { route in
-      let screen = UIViewController()
-      screen.view.backgroundColor = .clear
-      screen.tabBarItem.accessibilityIdentifier = "reader-tab-\(route.id)"
-      return screen
-    }, animated: false)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError() }
-
-  func update(items: [ReedTabItem], selectedRoute: String, showTitles: Bool, ink: UIColor) {
-    for (route, screen) in zip(Self.routes, viewControllers ?? []) {
-      let item = screen.tabBarItem!
-      let label = items.first { $0.id == route.id }?.title ?? route.title
-      item.accessibilityLabel = label
-      item.title = showTitles ? label : nil
-      item.image = ReedNavigationGlyph.tab(route.id, selected: false, compact: !showTitles)
-        ?? UIImage(systemName: route.symbol)
-      item.selectedImage = ReedNavigationGlyph.tab(route.id, selected: true, compact: !showTitles)
-        ?? UIImage(systemName: route.symbol + ".fill")
-    }
-    tabBar.tintColor = ink
-    tabBar.unselectedItemTintColor = ink
-    if let index = Self.routes.firstIndex(where: { $0.id == selectedRoute }), index != selectedIndex {
-      selectedIndex = index
-    }
-  }
-
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    if isTabBarHidden { setTabBarHidden(false, animated: false) }
-  }
-
-  func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
-    if Self.routes.indices.contains(selectedIndex) { select(Self.routes[selectedIndex].id) }
-  }
-}
-
-@available(iOS 26, *)
-private struct ReedSystemPublishButton: View {
+private struct ReedCompactTabBar: View {
   @ObservedObject var state: ReedTabBarState
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Namespace private var selection
+  let select: (String) -> Void
   let publish: () -> Void
 
   var body: some View {
-    Button(action: publish) {
-      Group {
-        if let glyph = ReedNavigationGlyph.add {
-          Image(uiImage: glyph)
-        } else {
-          Image(systemName: "plus")
+    let ink = Color(uiColor: state.ink)
+    GlassEffectContainer(spacing: 4) {
+      HStack(spacing: 10) {
+        HStack(spacing: 0) {
+          ForEach(state.items) { item in
+            let selected = item.id == state.selectedRoute
+            Button {
+              select(item.id)
+            } label: {
+              glyph(ReedNavigationGlyph.tab(item.id, selected: selected), symbol: item.symbol)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background {
+                  if selected {
+                    Capsule().fill(ink.opacity(0.12)).matchedGeometryEffect(id: "selection", in: selection)
+                  }
+                }
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.title)
+            .accessibilityIdentifier("reader-tab-\(item.id)")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+          }
         }
+        .padding(4)
+        .frame(maxWidth: 272)
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: state.selectedRoute)
+
+        Button(action: publish) {
+          glyph(ReedNavigationGlyph.add, symbol: "plus")
+            .frame(width: tabDockControlSize, height: tabDockControlSize)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .accessibilityLabel(state.publishTitle)
+        .accessibilityIdentifier("reader-publish")
       }
-      .foregroundStyle(Color(uiColor: state.ink))
-      .frame(width: tabDockControlSize, height: tabDockControlSize)
-      .contentShape(Circle())
+      .foregroundStyle(ink)
+      .padding(.horizontal, 16)
     }
-    .buttonStyle(.plain)
-    .glassEffect(.regular.interactive(), in: Circle())
-    .accessibilityLabel(state.publishTitle)
-    .accessibilityIdentifier("reader-publish")
+  }
+
+  @ViewBuilder
+  private func glyph(_ artwork: UIImage?, symbol: String) -> some View {
+    if let artwork {
+      Image(uiImage: artwork)
+    } else {
+      Image(systemName: symbol).font(.system(size: 22, weight: .medium))
+    }
   }
 }
 
 @MainActor
 private enum ReedNavigationGlyph {
-  static func tab(_ route: String, selected: Bool, compact: Bool) -> UIImage? {
+  static func tab(_ route: String, selected: Bool) -> UIImage? {
     let name: String
     switch route {
     case "for-you": name = "compass"
     case "messages": name = "bell"
     default: name = "home"
     }
-    let artwork = compact ? compactTabImages : images
-    return (selected ? artwork[name + "-fill"] : nil) ?? artwork[name]
+    return (selected ? images[name + "-fill"] : nil) ?? images[name]
   }
 
   static var add: UIImage? { images["plus"] }
 
-  // Visible height of the 3× artwork in its 72-pixel canvas. Each tab uses the plus as the size reference.
-  private static let publishGlyphInkHeight: CGFloat = 54
-  private static let tabGlyphInkHeights: [String: CGFloat] = [
+  // The supplied canvases have different amounts of transparent padding.
+  private static let inkHeights: [String: CGFloat] = [
     "home": 55, "home-fill": 55, "compass": 60, "compass-fill": 60,
-    "bell": 54, "bell-fill": 54,
+    "bell": 54, "bell-fill": 54, "plus": 54,
   ]
-  private static let compactTabImages: [String: UIImage] = {
-    Dictionary(uniqueKeysWithValues: images.compactMap { name, image -> (String, UIImage)? in
-      guard let inkHeight = tabGlyphInkHeights[name] else { return nil }
-      let opticalScale = publishGlyphInkHeight / inkHeight
-      let canvas = image.size
-      let width = canvas.width * opticalScale
-      let height = canvas.height * opticalScale
-      let rect = CGRect(x: (canvas.width - width) / 2, y: (canvas.height - height) / 2, width: width, height: height)
-      let format = UIGraphicsImageRendererFormat()
-      format.scale = image.scale
-      let scaled = UIGraphicsImageRenderer(size: canvas, format: format).image { _ in
-        image.draw(in: rect)
-      }.withRenderingMode(.alwaysTemplate)
-      return (name, scaled)
-    })
-  }()
-
   private static let images: [String: UIImage] = {
     guard let bundleURL = Bundle.main.url(forResource: "ReedKubaiIcons", withExtension: "bundle"),
-      let bundle = Bundle(url: bundleURL) else { return [:] }
-    let names = ["home", "home-fill", "compass", "compass-fill", "bell", "bell-fill", "plus"]
-    return Dictionary(uniqueKeysWithValues: names.compactMap { name in
+          let bundle = Bundle(url: bundleURL) else { return [:] }
+    let canvas = CGSize(width: 30, height: 30)
+    return Dictionary(uniqueKeysWithValues: inkHeights.compactMap { name, inkHeight in
       guard let url = bundle.url(forResource: name, withExtension: "png"),
-        let data = try? Data(contentsOf: url),
-        let image = UIImage(data: data, scale: 3) else { return nil }
-      return (name, image.withRenderingMode(.alwaysTemplate))
+            let image = UIImage(contentsOfFile: url.path) else { return nil }
+      let side = canvas.width * 54 / inkHeight
+      let inset = (canvas.width - side) / 2
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 3
+      let artwork = UIGraphicsImageRenderer(size: canvas, format: format).image { _ in
+        image.draw(in: CGRect(x: inset, y: inset, width: side, height: side))
+      }
+      return (name, artwork.withRenderingMode(.alwaysTemplate))
     })
   }()
 }

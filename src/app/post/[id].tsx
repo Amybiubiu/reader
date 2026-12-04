@@ -6,13 +6,15 @@ import * as Clipboard from 'expo-clipboard'
 import { randomUUID } from 'expo-crypto'
 import { Image } from 'expo-image'
 import { Link, router, useFocusEffect, useLocalSearchParams, useNavigation, usePreventZoomTransitionDismissal } from 'expo-router'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ZoomTransitionTargetContext } from 'expo-router/build/link/zoom/zoom-transition-context'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Alert, Animated, BackHandler, I18nManager, Keyboard, Platform, Pressable, ScrollView,
-  StyleSheet, TextInput, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent,
+  StyleSheet, TextInput, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent, type ViewProps,
 } from 'react-native'
 import RenderHTML, { defaultSystemFonts } from 'react-native-render-html'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { useTransitionProgress } from 'react-native-screens'
 import { AnchoredMenu, useReduceMotion, type MenuAction, type MenuAnchor } from '../../components/AnchoredMenu'
 import { ArticleBodySkeleton, ArticleDetailError, ArticleDetailSkeleton } from '../../components/ArticleDetailState'
 import { ArticleDiscussion, formatLikeCount } from '../../components/ArticleDiscussion'
@@ -88,7 +90,7 @@ const headerBottomSpacing = 4
 const headerRowHeight = backButtonSize + headerBottomSpacing
 const headerRightInset = 16
 const headerActionGap = 6
-const headerControlSize = 32
+const headerControlSize = 36
 const headerControlInset = (backButtonSize - headerControlSize) / 2
 const zoomTargetHeight = 220
 const resumeScrollTimeout = 450
@@ -101,6 +103,23 @@ function readingTextVersion(text: string) {
   let hash = 0
   for (let index = 0; index < text.length; index++) hash = (Math.imul(31, hash) + text.charCodeAt(index)) | 0
   return hash.toString(36)
+}
+
+function ArticleZoomFade({ enabled, ...props }: ViewProps & { enabled: boolean }) {
+  if (!enabled) return <View {...props} />
+  return <ArticleNativeZoomFade {...props} />
+}
+
+function ArticleNativeZoomFade({ style, ...props }: ViewProps) {
+  const { closing, goingForward, progress } = useTransitionProgress()
+  const opacity = useMemo(() => {
+    const goingBack = Animated.multiply(closing, Animated.subtract(1, goingForward))
+    // Subscribe belongs to the detail, so it leaves before the shared title lands.
+    return Animated.multiply(goingBack, progress).interpolate({
+      inputRange: [0, 0.25], outputRange: [1, 0], extrapolate: 'clamp',
+    })
+  }, [closing, goingForward, progress])
+  return <Animated.View {...props} style={[style, { opacity }]} />
 }
 
 export default function Post() {
@@ -127,6 +146,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const headerInset = top + headerRowHeight
   const { height, width, fontScale } = useWindowDimensions()
   const reducedMotion = useReduceMotion()
+  const zoomTarget = useContext(ZoomTransitionTargetContext)
   const allowFontScaling = useAllowTextScaling()
   const readerScale = allowFontScaling ? fontScale : 1
   const scroll = useRef<ScrollView>(null)
@@ -285,9 +305,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const showingSummary = !summaryHidden && (!!summary || (!englishUI && summaryOnly))
   const chineseSummary = showingSummary && !extractiveSummary && /\p{Script=Han}/u.test(summaryText ?? '')
   const showTranslatedTitle = useTranslation && !!translationTitle
-  const previewLanguage = preview?.contentLang?.trim().toLowerCase()
-  const previewTitle = !englishUI && (pending || waitingForAutoTranslation) && translationMode === 'auto'
-    ? (previewLanguage && !isChineseLanguage(previewLanguage) ? preview?.translatedTitleZh : undefined) || preview?.title : undefined
+  const previewTitle = pending || (waitingForAutoTranslation && !englishUI) ? preview?.title : undefined
   const title = showTranslatedTitle ? translationTitle : previewTitle || headline?.title
   const showingTranslation = useTranslation && !!translationContent && !showingSummary
   const displayingTranslation = showingTranslation || showTranslatedTitle
@@ -534,7 +552,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const pinnedAuthorOpacity = useRef(new Animated.Value(0)).current
   const pinnedAuthorInset = Math.max(
     left + backButtonInset + backButtonSize,
-    right + headerRightInset + 2 * backButtonSize + headerActionGap + 2,
+    right + headerRightInset + backButtonSize + 2,
   ) + 8
   useEffect(() => {
     const opacity = showPinnedAuthor ? 1 : 0
@@ -1008,7 +1026,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         savedContexts: key ? previous.filter(({ id }) => savedIds.has(id) && id !== entries[0].id) : [],
         meaning,
         translation,
-        translationText: meaning || translation ? undefined : hit.word.trim(),
+        translationText: word || translation ? undefined : hit.word.trim(),
         collected: key ? saved.length > 0 : saved.length === entries.length,
         onSetCollected(collected, resolvedMeaning) {
           if (collected) {
@@ -1080,17 +1098,21 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       <Text numberOfLines={1} style={[styles.authorName, { color: titleColor }]}>{authorDisplayName}</Text>
     </> : pending && <View style={[styles.pendingAuthor, { backgroundColor: p.border }]} />}
   </Pressable>
+  const fadesOnZoomReturn = !!zoomTarget && articleFade !== '1' && !reducedMotion
   const followControl = showFollow && <Pressable accessibilityRole="button" testID="article-follow"
     disabled={busy} accessibilityState={{ disabled: busy, busy }}
     onPress={() => void mutate('/follow', { followUserId: author.userId, recommId })}
-    hitSlop={{ top: 9, bottom: 6 }}
-    style={({ pressed }) => [styles.follow, { backgroundColor: p.foreground }, pressed && styles.fadePressed]}>
-    <Text numberOfLines={1} maxFontSizeMultiplier={1.6} style={[styles.followLabel, { color: p.background }]}>
-      {siteAuthor ? t('订阅', 'Subscribe') : t('关注', 'Follow')}
-    </Text>
+    hitSlop={{ top: 11, bottom: 11, left: 4, right: 4 }}
+    style={({ pressed }) => pressed && styles.fadePressed}>
+    <ArticleZoomFade enabled={fadesOnZoomReturn} style={[styles.follow, { backgroundColor: p.raised, borderColor: p.border }]}>
+      <Text numberOfLines={1} maxFontSizeMultiplier={1.6} dynamicTypeRamp="caption1" style={[styles.followLabel, { color: p.secondary }]}>
+        {siteAuthor ? t('订阅', 'Subscribe') : t('关注', 'Follow')}
+      </Text>
+    </ArticleZoomFade>
   </Pressable>
   const hasAuthorMetadata = !!publishDate || !!sourceUrl
-  const authorBlock = (authorDisplayName || hasAuthorMetadata || pending) && <View style={[styles.authorRow, articleInsets]}
+  const authorBlock = (authorDisplayName || hasAuthorMetadata || pending) && <View
+    style={[styles.authorRow, articleInsets]}
     onLayout={({ nativeEvent: { layout } }) => {
       authorBlockEnd.current = layout.y + layout.height
       setScrolledPastAuthor(scrollOffset.current >= authorBlockEnd.current)
@@ -1122,19 +1144,6 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       </View>}
     </View>
   </View>
-  const bookmarkControl = !!article && !localOnly && <Pressable testID="article-bookmark" accessibilityRole="button"
-    accessibilityLabel={article.bookmarked ? t('取消收藏', 'Remove bookmark') : t('收藏', 'Bookmark')}
-    accessibilityState={{ selected: !!article.bookmarked, disabled: busy }} disabled={busy} onPress={() => void bookmark()} style={styles.headerBookmark}>
-    {({ pressed }) => <>
-      {glass ? <GlassControlSurface radius={headerControlSize / 2} style={styles.bookmarkSurface} pressed={pressed} />
-        : <View pointerEvents="none" style={[styles.bookmarkSurface, {
-          backgroundColor: p.background, borderColor: p.border, borderWidth: StyleSheet.hairlineWidth,
-        }]} />}
-      <View style={pressed && styles.pushPressed}>
-        <ReedGlyph name={article.bookmarked ? 'bookmark-active' : 'bookmark'} size={22} color={p.foreground} />
-      </View>
-    </>}
-  </Pressable>
   const menuControl = postActions.length > 0 && <NativeMenuButton label={t('更多', 'More')}
     testID="native-article-menu" actions={postActions} style={styles.moreButton} hitSlop={6}
     fallback={<Pressable ref={postMenuButton} accessibilityRole="button"
@@ -1145,8 +1154,15 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     </Pressable>}>
     {menuIcon}
   </NativeMenuButton>
-  const titleContent = title ? <Text accessibilityRole="header" dynamicTypeRamp="headline" lineBreakStrategyIOS="standard" selectable={!!article}
-    style={[styles.title, { color: titleColor, fontSize: titleSize, lineHeight: titleSize * 1.4 }]}>{title}</Text> : undefined
+  const renderTitle = (visible: boolean) => title ? <View collapsable={false} testID={visible ? 'article-zoom-detail-title' : undefined}>
+    <Text accessibilityRole="header" dynamicTypeRamp="headline" lineBreakStrategyIOS="standard" selectable={!!article && !awaitingResume}
+      style={[styles.title, { color: titleColor, fontSize: titleSize, lineHeight: titleSize * 1.4 }]}>{title}</Text>
+  </View> : undefined
+  const titleContent = renderTitle(!awaitingResume)
+  const openingExcerpt = preview?.excerpt ? <Text testID="article-opening-excerpt" dynamicTypeRamp="body" numberOfLines={4}
+    lineBreakStrategyIOS="standard" style={[fallbackTypeface, { color: p.secondary, fontSize: size, lineHeight }]}>
+    {preview.excerpt}
+  </Text> : undefined
   const actionSurface = (pressed: boolean, round = false) => glass
     ? <GlassControlSurface radius={actionRadius} style={[styles.footerSurface, round && styles.roundFooterSurface]} pressed={pressed} />
     : <View pointerEvents="none" style={[styles.footerSurface, round && styles.roundFooterSurface, {
@@ -1157,6 +1173,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     { item: reading.data.next, direction: 'next', icon: 'forward', label: t('下一篇', 'Next article') },
   ] as const : []
   const likeCount = article?.likeCnt ? formatLikeCount(article.likeCnt, locale) : undefined
+  const likeCountWidth = Math.ceil(28 * Math.max(1, Math.min(readerScale, 1.3)))
   const likeColor = article?.liked ? articleLikeRed : p.foreground
   const activeDraft = editorViewer.current === viewerId ? draft : ''
   const sendDisabled = !activeDraft.trim() || discussion.posting
@@ -1227,20 +1244,19 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     </Animated.View>}
     <View pointerEvents="box-none" style={styles.headerActions}>
       {showReadingProgress && <ArticleReadingProgress daily={checkpoint.daily} articlePercent={checkpoint.percent}
-        durationMs={checkpoint.durationMs} style={styles.headerBookmark}
+        durationMs={checkpoint.durationMs} style={styles.headerProgressButton}
         surface={(pressed) => glass
-          ? <GlassControlSurface radius={headerControlSize / 2} style={styles.bookmarkSurface} pressed={pressed} />
-          : <View pointerEvents="none" style={[styles.bookmarkSurface, {
+          ? <GlassControlSurface radius={headerControlSize / 2} style={styles.headerProgressSurface} pressed={pressed} />
+          : <View pointerEvents="none" style={[styles.headerProgressSurface, {
             backgroundColor: p.background, borderColor: p.border, borderWidth: StyleSheet.hairlineWidth,
           }]} />} />}
-      {bookmarkControl}
       {menuControl}
     </View>
   </View>
 
   return <Page>
     {articleFade !== '1' && <Link.AppleZoomTarget>
-      {/* Align the zoom near the title so a lower feed card travels up into the article. */}
+      {/* Keep a visible alignment area when restoring a reading position below the title. */}
       <View collapsable={false} pointerEvents="none" style={[styles.zoomTarget, {
         top: headerInset, height: Math.max(1, Math.min(zoomTargetHeight, height - headerInset - bottom)),
       }]} />
@@ -1288,7 +1304,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       <View ref={scrollContent} collapsable={false} style={[styles.scrollContent, awaitingResume && styles.hiddenForResume]}>
       {authorBlock}
       {!article ? (pending ? <View style={[styles.article, articleInsets]}>
-        <ArticleDetailSkeleton title={titleContent} />
+        {openingExcerpt ? <>{titleContent}{openingExcerpt}</> : <ArticleDetailSkeleton title={titleContent} />}
       </View>
         : <ArticleDetailError label={rejected ? t('当前内容未通过安全审核，\n暂时无法查看', 'This article was hidden for violating the rules')
           : inaccessible ? t('当前内容暂时无法查看', 'This article is unavailable')
@@ -1313,8 +1329,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
           {article.mod === 'pending' && <Text style={[styles.pending, { color: p.dark ? '#e2c782' : '#765817' }]}>
             {t('审核中，仅自己可见', 'Under review. Only you can see this.')}
           </Text>}
-          {awaitingEdition ? <ArticleDetailSkeleton title={preview ? titleContent : undefined} />
-            : awaitingBodyMedia ? <ArticleDetailSkeleton title={titleContent} /> : titleContent}
+          {titleContent}
+          {(awaitingEdition || awaitingBodyMedia) && (openingExcerpt ?? <ArticleBodySkeleton />)}
           {summarizing && <Text style={{ fontSize: 14, lineHeight: 20, color: p.secondary, marginBottom: 8 }}>{t('正在生成摘要…', 'Generating summary…')}</Text>}
           {!awaitingEdition && showGallery && !useGrid && <ArticlePhotoStrip images={images} firstImage={article.firstContentImage} width={contentWidth}
             onOpen={(index) => setGallery({ images, index })} />}
@@ -1341,7 +1357,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
                 ? current : { key: bodyKey, y, height })
             }}>
               <ArticleReaderBody text={isPlainText ? content : undefined}
-              richHtml={isPlainText ? undefined : bodyHtml} fallback={fallback}
+              richHtml={isPlainText ? undefined : bodyHtml} fallback={fallback} placeholder={openingExcerpt}
               language={readerLanguage} containsHan={containsHan} serifFonts={serifFonts}
               color={titleColor} background={surface} pageColor={p.background} elevatedColor={p.raised}
               borderColor={p.border} secondaryColor={p.secondary} maxImageHeight={height * 0.8} readerFontStyle={readerFontStyle}
@@ -1408,7 +1424,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     </ScrollView>
     {awaitingResume && <View pointerEvents="none" testID="article-resume-placeholder"
       style={[styles.resumePlaceholder, articleInsets, { top: headerInset + 20, width: readerWidth }]}>
-      <ArticleBodySkeleton />
+      {renderTitle(true)}
+      {openingExcerpt ?? <ArticleBodySkeleton />}
     </View>}
     {!!article && !localOnly && useEdgeBlur && <GlassEdgeBlur edge="bottom" featherHeight={footerHeight + actionFeather}
       style={[styles.footerBlur, { height: footerHeight + actionFeather }]} />}
@@ -1416,23 +1433,33 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       accessibilityElementsHidden={composer || !browserSheet.full} importantForAccessibility={composer || !browserSheet.full ? 'no-hide-descendants' : 'auto'}
       style={[styles.bottom, { bottom: footerBottom, marginLeft: left, marginRight: right }]}>
       <View pointerEvents="box-none" style={styles.footerRow}>
-        <Pressable testID="article-like" accessibilityRole="button" accessibilityLabel={article.liked ? t('取消赞', 'Unlike') : t('赞', 'Like')}
-          accessibilityState={{ selected: !!article.liked }} accessibilityValue={likeCount ? { text: likeCount } : undefined}
-          onPress={() => { reactLike(!article.liked) }} style={styles.footerButton}>
-          {({ pressed }) => <>
-            {actionSurface(pressed)}
-            <View style={[styles.footerLike, pressed && styles.pushPressed]}>
+        <View testID="article-reaction-actions" style={styles.footerActions}>
+          {actionSurface(false)}
+          <Pressable testID="article-like" accessibilityRole="button" accessibilityLabel={article.liked ? t('取消赞', 'Unlike') : t('赞', 'Like')}
+            accessibilityState={{ selected: !!article.liked }} accessibilityValue={likeCount ? { text: likeCount } : undefined}
+            onPress={() => { reactLike(!article.liked) }} style={styles.footerLikeButton}>
+            {({ pressed }) => <View pointerEvents="none" style={[styles.footerLike, pressed && styles.pushPressed]}>
               <ReedGlyph name={article.liked ? 'heart-active' : 'heart'} size={24} color={likeColor} />
-              {likeCount && <Text numberOfLines={1} maxFontSizeMultiplier={1.3}
-                style={[styles.likeCount, { color: likeColor }]}>{likeCount}</Text>}
-            </View>
-          </>}
-        </Pressable>
+              <View style={{ width: likeCountWidth }}>
+                {!!likeCount && <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} maxFontSizeMultiplier={1.3}
+                  style={[styles.likeCount, { color: likeColor }]}>{likeCount}</Text>}
+              </View>
+            </View>}
+          </Pressable>
+          <Pressable testID="article-bookmark" accessibilityRole="button"
+            accessibilityLabel={article.bookmarked ? t('取消收藏', 'Remove bookmark') : t('收藏', 'Bookmark')}
+            accessibilityState={{ selected: !!article.bookmarked, disabled: busy }} disabled={busy}
+            onPress={() => void bookmark()} style={[styles.footerIconButton, styles.footerBookmarkButton]}>
+            {({ pressed }) => <View pointerEvents="none" style={pressed && styles.pushPressed}>
+              <ReedGlyph name={article.bookmarked ? 'bookmark-active' : 'bookmark'} size={22} color={p.foreground} />
+            </View>}
+          </Pressable>
+        </View>
         {readingActions.map(({ item, direction, icon, label }) => <Pressable key={direction}
           testID={`article-reading-${direction}`} accessibilityRole="button"
           accessibilityLabel={item?.title ? `${label} · ${item.title}` : label}
           accessibilityState={{ disabled: !item }} disabled={!item}
-          onPress={item ? () => switchArticle(item.articleId) : undefined} style={styles.footerReadingButton}>
+          onPress={item ? () => switchArticle(item.articleId) : undefined} style={styles.footerIconButton}>
           {({ pressed }) => <>
             {actionSurface(pressed, true)}
             <View pointerEvents="none" style={pressed && styles.pushPressed}>
@@ -1525,8 +1552,8 @@ const styles = StyleSheet.create({
   pinnedAuthor: { minWidth: backButtonSize, height: backButtonSize, maxWidth: '100%',
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   pinnedAuthorName: { flexShrink: 1, fontSize: 15, fontWeight: '600' },
-  headerBookmark: { width: backButtonSize, height: backButtonSize, alignItems: 'center', justifyContent: 'center' },
-  bookmarkSurface: { position: 'absolute', top: headerControlInset, bottom: headerControlInset,
+  headerProgressButton: { width: backButtonSize, height: backButtonSize, alignItems: 'center', justifyContent: 'center' },
+  headerProgressSurface: { position: 'absolute', top: headerControlInset, bottom: headerControlInset,
     left: headerControlInset, right: headerControlInset, borderRadius: headerControlSize / 2 },
   authorRow: { minHeight: 48, marginTop: 5, marginBottom: 5, flexDirection: 'row', alignItems: 'center', gap: 10 },
   authorAvatar: { width: 44, height: 44 },
@@ -1552,13 +1579,15 @@ const styles = StyleSheet.create({
   footerRow: { width: '100%', maxWidth: 520, flexDirection: 'row', alignItems: 'center', gap: 10 },
   footerSurface: { position: 'absolute', top: actionSurfaceInset, bottom: actionSurfaceInset, left: 0, right: 0, borderRadius: actionRadius },
   roundFooterSurface: { left: actionSurfaceInset, right: actionSurfaceInset },
-  footerButton: { height: actionHeight, minWidth: 52, paddingHorizontal: 14, marginRight: 'auto',
-    alignItems: 'center', justifyContent: 'center' },
-  footerReadingButton: { width: actionHeight, height: actionHeight, alignItems: 'center', justifyContent: 'center' },
+  footerActions: { flexDirection: 'row', alignItems: 'center', marginRight: 'auto' },
+  footerLikeButton: { height: actionHeight, paddingLeft: 12, justifyContent: 'center' },
+  footerIconButton: { width: actionHeight, height: actionHeight, alignItems: 'center', justifyContent: 'center' },
+  footerBookmarkButton: { width: backButtonSize },
   footerLike: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  likeCount: { fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  follow: { minWidth: 60, minHeight: 26, paddingHorizontal: 10, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
-  followLabel: { fontSize: 13, fontWeight: '600' },
+  likeCount: { fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'], textAlign: 'center' },
+  follow: { minHeight: 22, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
+  followLabel: { fontSize: 11, fontWeight: '600' },
   moreButton: { marginLeft: 2 },
   fadePressed: { opacity: 0.72 },
   pushPressed: { opacity: 0.9, transform: [{ scale: 0.96 }] },

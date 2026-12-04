@@ -170,6 +170,10 @@ extension ReedSelectionMenuView: UIEditMenuInteractionDelegate {
   func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                            suggestedActions: [UIMenuElement]) -> UIMenu? {
     guard let input = selectionInput as? UITextView, input.selectedRange.length > 0 else { return nil }
+    if #available(iOS 26.0, *) {
+      return input.delegate?.textView?(input, editMenuForTextInRanges: [NSValue(range: input.selectedRange)],
+                                      suggestedActions: suggestedActions)
+    }
     return input.delegate?.textView?(input, editMenuForTextIn: input.selectedRange, suggestedActions: suggestedActions)
   }
 }
@@ -326,7 +330,8 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
         onContentHeightChange(["height": height])
       }
     }
-    renderHighlights(savedRanges, on: wordHighlight, color: UIColor.systemYellow.withAlphaComponent(0.30))
+    renderHighlights(savedRanges, on: wordHighlight,
+                     color: UIColor(red: 101 / 255, green: 215 / 255, blue: 141 / 255, alpha: 82 / 255))
     updateWordAnchor()
   }
 
@@ -413,8 +418,8 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     guard let trimmedRange = inputRange(wordRange), let offset = wordOffset(for: trimmedRange) else { return nil }
     let source = (reader.text ?? "") as NSString
     let paragraph = source.paragraphRange(for: wordRange)
-    let contextStart = max(paragraph.location, character - 1200)
-    let contextEnd = min(NSMaxRange(paragraph), NSMaxRange(wordRange) + 1200)
+    let contextStart = max(paragraph.location, character - 28000)
+    let contextEnd = min(NSMaxRange(paragraph), NSMaxRange(wordRange) + 28000)
     let context = source.substring(with: NSRange(location: contextStart, length: contextEnd - contextStart))
     return ["word": excerpt, "character": character, "offsetY": offset,
             "context": ["text": context, "character": contextStart]]
@@ -429,7 +434,8 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
       self?.reader.selectedTextRange = nil
       self?.onVocabularyAction(hit)
     }
-    return UIMenu(children: [action] + remaining)
+    let lookup = UIMenu(options: .displayInline, children: [action])
+    return UIMenu(children: [lookup] + remaining)
   }
 
   private func excludingSystemLookup(_ elements: [UIMenuElement], nativeTitle: inout String?) -> [UIMenuElement] {

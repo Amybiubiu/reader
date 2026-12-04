@@ -37,7 +37,6 @@ export default function Home() {
   const navigation = useNavigation<{ setParams: (params: { homeTab?: string }) => void }>()
   const focused = useIsFocused()
   const requestedChannel = tabs.find(({ key }) => key === homeTab)
-  const [initialChannel] = useState(() => requestedChannel ?? tabs[0])
   const p = usePalette()
   const glass = useNativeGlass()
   const allowTextScaling = useAllowTextScaling()
@@ -51,7 +50,7 @@ export default function Home() {
   const { width, fontScale } = useWindowDimensions()
   const topicGap = locale === 'zh-CN' ? 14 : width < 360 || fontScale > 1.25 ? 18 : 28
   const [pageWidth, setPageWidth] = useState(width)
-  const [selected, setSelected] = useState(initialChannel)
+  const [selected, setSelected] = useState(() => requestedChannel ?? tabs[0])
   const [pagerScrollHost, setPagerScrollHost] = useState<number | null>(null)
   const [scrollToTop, setScrollToTop] = useState(0)
   const [tabPositions, setTabPositions] = useState([24, 82, 140])
@@ -118,14 +117,13 @@ export default function Home() {
         {/* Keep real list views in every page so the first drag never swaps in a list at the snap. */}
         {tabs.map((channel) => {
           const visible = selected === channel
-          const animateEntrance = channel === initialChannel
           return <View key={channel.key} style={{ width: pageWidth }}
             pointerEvents={visible ? 'auto' : 'none'} accessibilityElementsHidden={!visible}
             importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}>
             {channel.key === 'follow'
-              ? <Following visible={visible} scrollToTop={scrollToTop} contentTopInset={feedTopInset} animateEntrance={animateEntrance} />
+              ? <Following visible={visible} scrollToTop={scrollToTop} contentTopInset={feedTopInset} />
               : <Feed kind={channel.key} visible={visible} scrollToTop={scrollToTop} contentTopInset={feedTopInset}
-                animateEntrance={animateEntrance} onFirstReady={channel.key === 'today' ? onTodayReady : undefined} />}
+                onFirstReady={channel.key === 'today' ? onTodayReady : undefined} />}
           </View>
         })}
       </Animated.ScrollView>

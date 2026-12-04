@@ -4,7 +4,7 @@ import { Image } from 'expo-image'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Platform, StyleSheet, View } from 'react-native'
 import { WebView } from 'react-native-webview'
-import { isVocabularySelection, vocabularySelectionLimit, type PostWordHit } from '../learning/post-reading'
+import { isVocabularySelection, savedVocabularyHighlight, vocabularyContextPadding, vocabularySelectionLimit, type PostWordHit } from '../learning/post-reading'
 import { escapeArticleHtml, readerUrl } from '../lib/article-body'
 import { articleWordWebScript } from '../lib/article-word-web-script'
 import { useI18n } from '../lib/i18n'
@@ -83,11 +83,12 @@ function webTypography(fontStyle: ReadingFontStyle, language: string | undefined
 
 export type WebVocabularySelection = { hit: PostWordHit; clear: () => void }
 
-export function ArticleReaderBody({ text, richHtml, fallback, language, color, background, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, size, lineHeight, paragraphSpacing,
+export function ArticleReaderBody({ text, richHtml, fallback, placeholder, language, color, background, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, size, lineHeight, paragraphSpacing,
   readerFontStyle, serifFonts, containsHan, onHeight, onLink, onImage, onDoubleTap, onVocabularyAction, onWebSelectionChange, savedWords = noSavedWords, wordAnchor, onWordAnchorOffset }: {
   text?: string
   richHtml?: string
   fallback?: ReactNode
+  placeholder?: ReactNode
   language?: string
   color: string
   background: string
@@ -183,7 +184,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     overflow-wrap:anywhere;word-break:normal;-webkit-text-size-adjust:100%;color:${ink};}
   main:lang(en){hyphens:auto;}
   main{touch-action:manipulation;}
-  mark.reed-saved-word{color:inherit;border-radius:4px;background-color:rgba(240,186,58,0.36);
+  mark.reed-saved-word{color:inherit;border-radius:4px;background-color:${savedVocabularyHighlight};
     -webkit-box-decoration-break:clone;box-decoration-break:clone;${lookupEnabled ? 'cursor:pointer;' : ''}}
   p{margin:0 0 var(--reader-paragraph-spacing,20px);hanging-punctuation:allow-end last;}
   main > :last-child,blockquote > :last-child,li > :last-child,figure > :last-child{margin-bottom:0;}
@@ -234,6 +235,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   const systemVocabularyMenu = ${systemVocabularyMenu};
   let canReport = false;
   const vocabularySelectionLimit = ${vocabularySelectionLimit};
+  const vocabularyContextPadding = ${vocabularyContextPadding};
   ${articleWordWebScript}
   const reportHeight = () => {
     if (!canReport) return;
@@ -349,7 +351,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   const ReaderView = lookupEnabled && NativeArticleSelectionMenu ? NativeArticleSelectionMenu : View
   return <ReaderView style={{ backgroundColor: background }}
     onLayout={failed ? (event) => onHeight(event.nativeEvent.layout.height) : undefined}>
-    {!ready && !failed && <ArticleBodySkeleton />}
+    {!ready && !failed && (placeholder ?? <ArticleBodySkeleton />)}
     {failed && (fallback ?? paragraphs.map((paragraph, index) => <Text key={index} selectable allowFontScaling={false} lineBreakStrategyIOS="standard"
       style={{ ...readingTextStyle(readerFontStyle, language, serifFonts), color, fontSize: size, lineHeight, marginTop: index ? paragraphSpacing : 0 }}>{paragraph}</Text>))}
     {!!nativeText && !failed && (!waitingForNativeFont || ready) && <View pointerEvents={ready ? 'auto' : 'none'} style={ready ? undefined : styles.measuring}
@@ -391,7 +393,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
                 && Number.isSafeInteger(value.character) && value.character >= 0
                 && Number.isFinite(value.offsetY) && value.offsetY >= 0 ? value as PostWordHit : undefined
               const context = hit?.context
-              if (context && (typeof context.text !== 'string' || context.text.length > vocabularySelectionLimit + 2400
+              if (context && (typeof context.text !== 'string' || context.text.length > vocabularySelectionLimit + 2 * vocabularyContextPadding
                 || !Number.isSafeInteger(context.character) || context.character < 0 || context.character > hit.character)) return
               if (kind === 'vocabularyLookup') {
                 if (hit) onVocabularyAction?.(hit)

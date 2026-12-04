@@ -9,23 +9,27 @@ import { ReedGlyph, type ReedGlyphName } from './ReedGlyph'
 
 const icons: Record<string, { idle: ReedGlyphName; active: ReedGlyphName; legacySymbol: string; inkHeight: number }> = {
   index: { idle: 'home', active: 'home-active', legacySymbol: 'house', inkHeight: 55 },
-  'for-you': { idle: 'for-you', active: 'for-you-active', legacySymbol: 'star', inkHeight: 60 },
+  'for-you': { idle: 'for-you', active: 'for-you-active', legacySymbol: 'safari', inkHeight: 60 },
   messages: { idle: 'notifications', active: 'notifications-active', legacySymbol: 'bell', inkHeight: 54 },
 }
 
 // Kubai uses a 72-pixel canvas for each icon, with different amounts of transparent padding.
-const publishGlyphSize = 24
+const publishGlyphSize = 30
 const publishGlyphInkHeight = 54
 const barHeight = 44
 const nativeBarHostHeight = 82
 const materialModule = Platform.OS === 'ios'
-  ? requireOptionalNativeModule<{ supportsSwiftUITabs?: boolean; supportsCompactSwiftUITabs?: boolean }>('ReedProfileMaterial') : null
+  ? requireOptionalNativeModule<{
+    supportsSwiftUITabs?: boolean
+    supportsCompactSwiftUITabs?: boolean
+    floatingTabBarHeight?: number
+  }>('ReedProfileMaterial') : null
+const floatingBarHeight = materialModule?.floatingTabBarHeight
 const nativeBarClearance = materialModule?.supportsCompactSwiftUITabs ? 54 : 60
 const SwiftUITabBar = materialModule?.supportsSwiftUITabs
   ? requireNativeViewManager<ViewProps & {
     items: { id: string; title: string; symbol: string }[]
     selectedRoute: string
-    showTitles: boolean
     publishTitle: string
     dark: boolean
     ink: ColorValue
@@ -33,8 +37,13 @@ const SwiftUITabBar = materialModule?.supportsSwiftUITabs
     onPublish: () => void
   }>('ReedProfileMaterial', 'ReedSwiftUITabBarView') : null
 
+function floatingBarBottom(safeBottom: number) {
+  return Math.max(8, safeBottom - 10)
+}
+
 export function useReaderTabBarInset() {
   const { bottom } = useSafeAreaInsets()
+  if (floatingBarHeight && SwiftUITabBar) return floatingBarBottom(bottom) + floatingBarHeight + 8
   return SwiftUITabBar ? Math.max(nativeBarHostHeight, nativeBarClearance + bottom) : 0
 }
 
@@ -61,10 +70,11 @@ export function ReedTabBar({ state, descriptors, navigation }: BottomTabBarProps
 
   if (SwiftUITabBar) {
     return <SwiftUITabBar
-      style={[styles.native, { height: nativeBarHostHeight + insets.bottom }]}
+      style={floatingBarHeight
+        ? [styles.floating, { height: floatingBarHeight, bottom: floatingBarBottom(insets.bottom) }]
+        : [styles.native, { height: nativeBarHostHeight + insets.bottom }]}
       items={routes.map(({ name, key }) => ({ id: name, title: descriptors[key].options.title ?? name, symbol: icons[name].legacySymbol }))}
       selectedRoute={selectedName}
-      showTitles={false}
       publishTitle={publishTitle}
       dark={p.dark}
       ink={p.foreground}
@@ -99,6 +109,7 @@ export function ReedTabBar({ state, descriptors, navigation }: BottomTabBarProps
 }
 
 const styles = StyleSheet.create({
+  floating: { position: 'absolute', width: '100%', maxWidth: 366, alignSelf: 'center', zIndex: 1 },
   native: { position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 1 },
   docked: { flexDirection: 'row', alignItems: 'center', gap: 8, borderTopWidth: StyleSheet.hairlineWidth },
   publish: { width: barHeight, minHeight: barHeight, alignItems: 'center', justifyContent: 'center' },

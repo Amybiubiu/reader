@@ -142,24 +142,33 @@ function usePublicProfile<T extends ProfileDetails>(id: number | undefined, view
     const controller = new AbortController()
     request.current = controller
     const { signal } = controller
-    const cached = await offlineProfile(id, viewerId).catch(() => undefined)
-    if (signal.aborted) return
-    if (cached) setState((previous) => previous?.id === id && previous.viewerId === viewerId && previous.value
-      ? previous : { id, viewerId, value: cached as unknown as T, fromCache: true })
+    const cachedProfile = offlineProfile(id, viewerId).catch(() => undefined)
+    let serverIsAuthoritative = false
+    void cachedProfile.then((cached) => {
+      if (!cached || signal.aborted || serverIsAuthoritative) return
+      setState((previous) => previous?.id === id && previous.viewerId === viewerId && previous.value
+        ? previous : { id, viewerId, value: cached as unknown as T, fromCache: true })
+    })
     try {
       const value = await withReadingTimeout(signal, (signal) => api<T>('/profile', { params: { userId: id }, signal }))
       if (signal.aborted) return
       if (value?.userId !== id) throw new ApiError(404, '用户不存在')
+      serverIsAuthoritative = true
       setState({ id, viewerId, value })
     } catch (error) {
       if (signal.aborted) return
-      if (isReadingDenial(error) && isOfflineReadingSupported) {
-        void openReadingStore().then((db) => {
-          if (!signal.aborted) db.saveOfflineResource('profile:' + id, null, viewerId)
-        }).catch(() => {})
+      if (isReadingDenial(error)) {
+        serverIsAuthoritative = true
+        setState({ id, viewerId, error })
+        if (isOfflineReadingSupported) {
+          void openReadingStore().then((db) => {
+            if (!signal.aborted) db.saveOfflineResource('profile:' + id, null, viewerId)
+          }).catch(() => {})
+        }
+        return
       }
-      if (!cached || isReadingDenial(error)) setState({ id, viewerId, error })
-      else setState({ id, viewerId, value: cached as unknown as T, fromCache: true })
+      const cached = await cachedProfile
+      if (!cached && !signal.aborted) setState({ id, viewerId, error })
     }
   }, [id, viewerId])
   useEffect(() => {

@@ -19,6 +19,14 @@ public final class ReedNativeMenuModule: Module {
       if #available(iOS 26, *) { return true }
       return false
     }
+    Constant("supportsClearGlassButtons") {
+      if #available(iOS 26, *) { return true }
+      return false
+    }
+    Constant("supportsVocabularyGlassButton") {
+      if #available(iOS 26, *) { return true }
+      return false
+    }
 
     View(ReedNativeMenuView.self) {
       Events("onMenuAction")
@@ -32,8 +40,10 @@ public final class ReedNativeMenuModule: Module {
         view.button.accessibilityIdentifier = identifier
       }
       Prop("glassDark") { (view: ReedNativeMenuView, dark: Bool?) in
-        view.button.overrideUserInterfaceStyle = dark.map { $0 ? .dark : .light } ?? .unspecified
-        view.button.configuration = dark == nil ? nil : ReedGlassButtonStyle.configuration(icon: "more", title: nil)
+        view.glassDark = dark
+      }
+      Prop("clearGlass") { (view: ReedNativeMenuView, clear: Bool?) in
+        view.clearGlass = clear == true
       }
     }
 
@@ -55,8 +65,17 @@ public final class ReedNativeMenuModule: Module {
       Prop("dark") { (view: ReedGlassActionView, dark: Bool) in
         view.button.overrideUserInterfaceStyle = dark ? .dark : .light
       }
+      Prop("clearGlass") { (view: ReedGlassActionView, clear: Bool?) in
+        view.clearGlass = clear == true
+      }
       Prop("disabled") { (view: ReedGlassActionView, disabled: Bool?) in
         view.button.isEnabled = disabled != true
+      }
+      Prop("alignLeading") { (view: ReedGlassActionView, leading: Bool?) in
+        view.button.contentHorizontalAlignment = leading == true ? .leading : .center
+      }
+      Prop("ink") { (view: ReedGlassActionView, ink: UIColor?) in
+        view.ink = ink
       }
     }
   }
@@ -67,6 +86,8 @@ final class ReedGlassActionView: ExpoView {
   let button = UIButton(type: .system)
   var icon: String? { didSet { updateConfiguration() } }
   var title: String? { didSet { updateConfiguration() } }
+  var clearGlass = false { didSet { updateConfiguration() } }
+  var ink: UIColor? { didSet { updateConfiguration() } }
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -80,17 +101,19 @@ final class ReedGlassActionView: ExpoView {
   }
 
   private func updateConfiguration() {
-    button.configuration = ReedGlassButtonStyle.configuration(icon: icon, title: title)
+    var configuration = ReedGlassButtonStyle.configuration(icon: icon, title: title, clearGlass: clearGlass)
+    if let ink { configuration?.baseForegroundColor = ink }
+    button.configuration = configuration
   }
 }
 
 @MainActor
 private enum ReedGlassButtonStyle {
-  static func configuration(icon: String?, title: String?) -> UIButton.Configuration? {
+  static func configuration(icon: String?, title: String?, clearGlass: Bool) -> UIButton.Configuration? {
     guard #available(iOS 26, *) else { return nil }
-    var style = UIButton.Configuration.glass()
+    var style = clearGlass ? UIButton.Configuration.clearGlass() : UIButton.Configuration.glass()
     style.cornerStyle = .capsule
-    style.image = icon.flatMap { icons[$0] }
+    style.image = icon == "vocabulary" ? vocabularyGlyph : icon.flatMap { icons[$0] }
     style.title = title
     style.contentInsets = title == nil ? .zero : NSDirectionalEdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)
     style.background.backgroundInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
@@ -103,10 +126,22 @@ private enum ReedGlassButtonStyle {
     return style
   }
 
+  private static let vocabularyGlyph: UIImage = {
+    let base = UIFont.systemFont(ofSize: 17, weight: .semibold)
+    let font = base.fontDescriptor.withDesign(.serif).map { UIFont(descriptor: $0, size: base.pointSize) } ?? base
+    let glyph = NSAttributedString(string: "V", attributes: [.font: font])
+    let size = CGSize(width: 22, height: 22)
+    return UIGraphicsImageRenderer(size: size).image { _ in
+      let x = (size.width - glyph.size().width) / 2
+      let y = (size.height + font.capHeight) / 2 - font.ascender
+      glyph.draw(at: CGPoint(x: x, y: y))
+    }.withRenderingMode(.alwaysTemplate)
+  }()
+
   private static let icons: [String: UIImage] = {
     guard let url = Bundle.main.url(forResource: "ReedKubaiIcons", withExtension: "bundle"),
       let bundle = Bundle(url: url) else { return [:] }
-    return ["back": "chevron-left", "more": "more-horizontal"].compactMapValues { name in
+    return ["back": "chevron-left", "more": "more-horizontal", "close": "x"].compactMapValues { name in
       guard let asset = bundle.url(forResource: name, withExtension: "png"),
         let data = try? Data(contentsOf: asset), let image = UIImage(data: data, scale: 3) else { return nil }
       let size = CGSize(width: 22, height: 22)
@@ -119,6 +154,13 @@ private enum ReedGlassButtonStyle {
 final class ReedNativeMenuView: ExpoView {
   let onMenuAction = EventDispatcher()
   let button = UIButton(type: .system)
+  var glassDark: Bool? {
+    didSet {
+      button.overrideUserInterfaceStyle = glassDark.map { $0 ? .dark : .light } ?? .unspecified
+      updateConfiguration()
+    }
+  }
+  var clearGlass = false { didSet { updateConfiguration() } }
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -135,6 +177,10 @@ final class ReedNativeMenuView: ExpoView {
 
   func setItems(_ items: [ReedMenuItem]) {
     button.menu = UIMenu(children: items.map(menuElement))
+  }
+
+  private func updateConfiguration() {
+    button.configuration = glassDark == nil ? nil : ReedGlassButtonStyle.configuration(icon: "more", title: nil, clearGlass: clearGlass)
   }
 
   private func menuElement(_ item: ReedMenuItem) -> UIMenuElement {

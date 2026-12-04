@@ -41,7 +41,8 @@ function followingTime(timestamp: number, locale: 'en' | 'zh-CN', formatDate: (v
 }
 
 export function ArticleCard({
-  article, feed, recommId, onComment, onVote, showUser = true, profile = false, tintedProfile = false, first = false, homeFeed, topic = false, following = false,
+  article, feed, recommId, onComment, onVote, showUser = true, showLabel = true, profile = false, tintedProfile = false,
+  transparentSurface = false, first = false, homeFeed, topic = false, following = false,
 }: {
   article: Article
   feed?: PostFeed
@@ -49,8 +50,10 @@ export function ArticleCard({
   onComment?: () => void
   onVote?: (choice: ArticleVote) => void
   showUser?: boolean
+  showLabel?: boolean
   profile?: boolean
   tintedProfile?: boolean
+  transparentSurface?: boolean
   first?: boolean
   homeFeed?: 'today' | 'discover'
   topic?: boolean
@@ -58,6 +61,7 @@ export function ArticleCard({
 }) {
   const { locale, t, formatDate, formatNumber } = useI18n()
   const p = usePalette()
+  const cardBackground = transparentSurface ? undefined : p.background
   const stackedByline = profile || following
   const { fontSize, requireUser, user } = useSession()
   const { width } = useWindowDimensions()
@@ -169,7 +173,7 @@ export function ArticleCard({
   const metadataStyle = [styles.metadata, { color: metadataColor }, p.dark && styles.darkMetadata]
   const actionStyle = [styles.action, following && styles.followAction]
   const followBylineID = following ? 'follow-card-' + article.articleId : undefined
-  const prepareArticle = () => rememberArticlePreview(article, user?.userId)
+  const prepareArticle = () => rememberArticlePreview(article, user?.userId, { title, excerpt })
   const comments = () => {
     prepareArticle()
     onComment?.()
@@ -183,7 +187,7 @@ export function ArticleCard({
   const openLabel = () => router.push({ pathname: '/label', params: {
     name: article.label, userId: !following && article.userId ? String(article.userId) : undefined,
   } })
-  const label = !!article.label && (following
+  const label = showLabel && !!article.label && (following
     ? <FollowingLabel name={article.label} icon={article.labelEmoji} onPress={openLabel} />
     : <Text accessibilityRole="link" onPress={(event) => {
     event.stopPropagation()
@@ -208,13 +212,12 @@ export function ArticleCard({
   </Pressable>
   const card = (trigger: ReactNode) => <View collapsable={false} testID={`article-card-${article.articleId}`}
     style={[styles.card, first && styles.firstCard, first && homeFeed && styles.firstHomeCard, topic && styles.topicCard, {
-      borderColor: p.dark ? (topic ? '#ffffff0a' : '#ffffff1a') : (topic ? '#0000000a' : '#00000014'),
-      backgroundColor: p.background,
+      backgroundColor: cardBackground,
     }]}>
     {showUser && (following || !!username) && <Pressable accessibilityRole="button"
       onPress={() => article.userId && router.push({ pathname: '/user/[id]', params: { id: String(article.userId) } })}
       style={({ pressed }) => [styles.user, stackedByline && styles.profileUser,
-        following && !!article.label && styles.followUserWithLabel, pressed && styles.pressed]}>
+        following && !!label && styles.followUserWithLabel, pressed && styles.pressed]}>
       <Avatar uri={article.userAvatar || article.avatar} name={username} size={stackedByline ? 32 : 22} userId={article.userId}
         testID={followBylineID && followBylineID + '-avatar'}
         fallbackFontSize={following ? 16 : undefined} fallbackFontWeight={following ? '700' : undefined} />
@@ -232,7 +235,7 @@ export function ArticleCard({
             {userTime.replace(/^(\d+)(?=\D)/, '$1 ')}
           </Text>}
         </View>
-        {stackedByline && !!(userTime || article.label || article.actionName) && <View style={[styles.byline, following && styles.followByline]}>
+        {stackedByline && !!(userTime || label || article.actionName) && <View style={[styles.byline, following && styles.followByline]}>
           {!!userTime && <Text testID={followBylineID && followBylineID + '-time'} dynamicTypeRamp="caption1" numberOfLines={1}
             style={metadataStyle}>{userTime}</Text>}
           {following && !!userTime && !!label && <View style={styles.followLabelGap} />}
@@ -269,14 +272,16 @@ export function ArticleCard({
       </Pressable>
     </View>
   </View>
-  return <ArticleDetailLink articleId={article.articleId} feed={feed} recommId={recommId} onOpen={prepareArticle} renderCard={card}>
+  const link = <ArticleDetailLink articleId={article.articleId} feed={feed} recommId={recommId} onOpen={prepareArticle} renderCard={card}>
     <Pressable testID={`article-open-${article.articleId}`}
       accessibilityRole="button" accessibilityLabel={title || excerpt?.slice(0, 80) || t('查看文章', 'View article')}>
       <View pointerEvents="none" style={!large && styles.row}>
         <View style={styles.preview}>
-          {!!title && <Text dynamicTypeRamp="headline" lineBreakStrategyIOS="standard" numberOfLines={2}
-            style={{ fontSize: titleSize, lineHeight: titleSize * 1.5, letterSpacing: titleSize * 0.01,
-              fontWeight: p.dark ? '600' : '500' }}>{title}</Text>}
+          {!!title && <View collapsable={false} testID="article-zoom-card-title">
+            <Text dynamicTypeRamp="headline" lineBreakStrategyIOS="standard" numberOfLines={2}
+              style={{ fontSize: titleSize, lineHeight: titleSize * 1.5, letterSpacing: titleSize * 0.01,
+                fontWeight: p.dark ? '600' : '500' }}>{title}</Text>
+          </View>}
           {large && <Image source={coverSource} contentFit="cover" recyclingKey={cover} cachePolicy="memory-disk" transition={300}
             onLoad={({ source }) => {
               if (source.width > 0 && source.height > 0) setCoverDimensions({ url: cover, aspectRatio: source.width / source.height })
@@ -292,6 +297,11 @@ export function ArticleCard({
       </View>
     </Pressable>
   </ArticleDetailLink>
+  // Keep the separator attached to the list while UIKit animates the card.
+  return <View pointerEvents="box-none" style={[styles.listRow, topic && styles.topicListRow, {
+    borderBottomColor: p.dark ? (topic ? '#ffffff0a' : '#ffffff1a') : (topic ? '#0000000a' : '#00000014'),
+    backgroundColor: cardBackground,
+  }]}>{link}</View>
 }
 
 function FollowingLabel({ name, icon, onPress }: { name: string; icon?: string; onPress: () => void }) {
@@ -313,10 +323,12 @@ function FollowingLabel({ name, icon, onPress }: { name: string; icon?: string; 
 }
 
 const styles = StyleSheet.create({
-  card: { paddingHorizontal: 16, paddingVertical: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  card: { paddingHorizontal: 16, paddingVertical: 16 },
   firstCard: { paddingTop: 8 },
   firstHomeCard: { paddingTop: 9 },
-  topicCard: { paddingVertical: 15, borderBottomWidth: 1 },
+  topicCard: { paddingVertical: 15 },
+  listRow: { borderBottomWidth: StyleSheet.hairlineWidth },
+  topicListRow: { borderBottomWidth: 1 },
   user: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 22, marginBottom: 6 },
   userText: { flex: 1, minWidth: 0, gap: 2 },
   profileUser: { gap: 10, minHeight: 32, marginBottom: 10 },

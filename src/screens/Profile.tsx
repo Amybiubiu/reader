@@ -2,17 +2,17 @@ import { Image } from 'expo-image'
 import { router, useFocusEffect } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Animated, Platform, Pressable, Share, StyleSheet, View, useWindowDimensions,
-  type FlatList, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+import { Alert, Animated, findNodeHandle, Platform, Pressable, Share, StyleSheet, View, useWindowDimensions,
+  type FlatList, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollView } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AnchoredMenu, useReduceMotion, type MenuAction } from '../components/AnchoredMenu'
 import { ArticleCard } from '../components/ArticleCard'
 import { ArticleDetailLink } from '../components/ArticleDetailLink'
 import { commentDate } from '../components/ArticleDiscussion'
 import { BackButton, backButtonInset, backButtonSize } from '../components/BackButton'
-import { GlassPressable, hasProfileEdgeTail, hasSoftScrollEdgeStyle, SystemHomeChannelLabel, SystemHomeScrollEdge } from '../components/GlassControl'
+import { GlassControlSurface, GlassPressable, hasProfileEdgeTail, hasSoftScrollEdgeStyle, SystemHomeChannelLabel, SystemHomeScrollEdge } from '../components/GlassControl'
 import { LoginInline } from '../components/LoginInline'
-import { NativeMenuButton, SystemGlassAction, hasNativeMenu } from '../components/NativeMenuButton'
+import { NativeMenuButton, SystemGlassAction, hasNativeMenu, hasVocabularyGlassButton } from '../components/NativeMenuButton'
 import { PullRefreshIndicator, usePullToRefresh } from '../components/PullToRefresh'
 import { Avatar, Icon, MenuGlyph, Page, Text, openUrl } from '../components/ui'
 import { useOfflineImage } from '../learning/offline-media'
@@ -45,18 +45,17 @@ type Account = ProfileDetails & {
   ratingCount?: number
   ratingVisible?: boolean
   submitList?: Article[]
-  labels?: (string | { label?: string; name?: string; emoji?: string })[]
 }
 const profileRefreshInterval = 15000
-const profileSoftEdgeTail = 14
+const profileSoftEdgeTail = 40
 const siteHeaderHorizontalPadding = 16
 const siteSubscriberAvatarSize = 28
 const siteSubscriberAvatarGap = 7
+const profileControlGap = 4
 const siteSubscriberUnits = {
   en: [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']],
   'zh-CN': [[1e12, '万亿'], [1e8, '亿'], [1e4, '万']],
 } as const
-type HeaderPosition = 'scrolling' | 'pinned' | 'under'
 
 export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: boolean; initialTab?: string }) {
   const { locale, t, formatNumber } = useI18n()
@@ -91,20 +90,16 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const siteHeaderCollapsed = useRef(false)
   const [viewportHeight, setViewportHeight] = useState(0)
   const [tabsTop, setTabsTop] = useState<number>()
+  const [pendingHeaderHeight, setPendingHeaderHeight] = useState<number>()
   const [tabsHeight, setTabsHeight] = useState(40)
-  const [headerPosition, setHeaderPosition] = useState<HeaderPosition>('scrolling')
-  const lastHeaderPosition = useRef<HeaderPosition>('scrolling')
-  const stickyTabs = headerPosition !== 'scrolling'
+  const [stickyTabs, setStickyTabs] = useState(false)
+  const tabsArePinned = useRef(false)
   const [coverVisible, setCoverVisible] = useState(true)
   const coverIsVisible = useRef(true)
   const [coverScroll] = useState(() => new Animated.Value(0))
   const glass = useNativeGlass()
-  const ProfileEdge = glass ? SystemHomeScrollEdge : null
   const [siteScrollHost, setSiteScrollHost] = useState<number | null>(null)
-  const [scrollHosts, setScrollHosts] = useState<Partial<Record<Tab['id'], number | null>>>({})
-  const reportScrollHosts = useMemo(() => tabs.map(({ id }) => (tag: number | null) => {
-    setScrollHosts((previous) => previous[id] === tag ? previous : { ...previous, [id]: tag })
-  }), [tabs])
+  const [pagerScrollHost, setPagerScrollHost] = useState<number | null>(null)
   const handleScroll = useRef<(event: NativeSyntheticEvent<NativeScrollEvent>) => void>(() => {})
   const onScroll = useMemo(() => Animated.event([{ nativeEvent: { contentOffset: { y: coverScroll } } }], {
     useNativeDriver: Platform.OS !== 'web',
@@ -140,16 +135,39 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     return () => { active = false }
   }, [account, blocked.value, own, userId])
   const isBlocked = blocked.value ?? (savedBlock?.viewer === account && savedBlock?.source === userId && savedBlock?.blocked) === true
-  const SiteEdge = site && !isBlocked ? ProfileEdge : null
-  const SiteEdgeLabel = SiteEdge ? SystemHomeChannelLabel : null
   const artwork = !isBlocked ? value : undefined
+  const [failedCover, setFailedCover] = useState<string>()
+  const [displayedCover, setDisplayedCover] = useState<string>()
+  const [coverOpacity] = useState(() => new Animated.Value(0))
+  const cover = artwork?.bgImage !== failedCover ? artwork?.bgImage : undefined
+  const handleCoverStatus = useCallback((_: string, status: 'ready' | 'failed') => {
+    if (status === 'failed') setFailedCover(cover)
+    else setDisplayedCover(cover)
+  }, [cover])
   const p = useProfilePalette(basePalette, {
     site,
-    cover: artwork?.bgImage,
+    siteId: artwork?.userId,
+    cover,
     avatar: artwork?.avatar,
     localCover: profile.localCover,
     localAvatar: profile.localAvatar,
   })
+  const fadeLateCover = !own && !reduced && cover != null
+  const coverReady = !fadeLateCover || displayedCover === cover
+  useEffect(() => {
+    if (!fadeLateCover || !p.hasCoverArtwork || !coverReady) {
+      coverOpacity.setValue(0)
+      return
+    }
+    const reveal = Animated.timing(coverOpacity, {
+      toValue: 1, duration: 160, useNativeDriver: Platform.OS !== 'web', isInteraction: false,
+    })
+    reveal.start()
+    return () => reveal.stop()
+  }, [cover, coverOpacity, coverReady, fadeLateCover, p.hasCoverArtwork])
+  const ProfileEdge = glass ? SystemHomeScrollEdge : null
+  const SiteEdge = glass && site && p.siteAtmosphere && !isBlocked ? SystemHomeScrollEdge : null
+  const SiteEdgeLabel = SiteEdge ? SystemHomeChannelLabel : null
   const blockResolved = !user || own || blocked.value === false
   const direction = site ? 'followers' : 'followings'
   const relations = useResource<{ users?: User[]; total?: number }>(value && !own && !isBlocked
@@ -164,6 +182,9 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     ? (own ? '/bookmarks/names' : '/users/' + userId + '/bookmarks/names') : null)
   const folderRows = useMemo(() => Array.isArray(folders.value) ? folders.value.map((folder) => ({ folder })) : [], [folders.value])
   const showTabs = !isBlocked && (hasVocabulary || (!!value && !site))
+  // Keep the public-profile pager in place while the account type is still loading.
+  const showProfilePager = showTabs || (!own && !!userId && !value && profile.loading && !isBlocked)
+  const pagerHeaderHeight = showTabs ? tabsTop : pendingHeaderHeight
   const profileUnavailable = !value && !profile.loading
   const profileMissing = !profile.error || (profile.error instanceof ApiError && (profile.error.status === 404 || profile.error.status === 410))
   const compactHeight = top + 48
@@ -177,10 +198,10 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     inputRange: [0, pinOffset], outputRange: [tabsTop, tabsTop - pinOffset], extrapolateRight: 'clamp',
   }), [coverScroll, pinOffset, tabsTop])
   const updateHeaderPosition = useCallback((y: number) => {
-    const position = pinOffset == null || y < pinOffset - 0.5 ? 'scrolling' : y <= pinOffset + 0.5 ? 'pinned' : 'under'
-    if (position !== lastHeaderPosition.current) {
-      lastHeaderPosition.current = position
-      setHeaderPosition(position)
+    const pinned = pinOffset != null && y >= pinOffset - 0.5
+    if (pinned !== tabsArePinned.current) {
+      tabsArePinned.current = pinned
+      setStickyTabs(pinned)
     }
     const cover = y < (coverIsVisible.current ? 103 : 97)
     if (cover !== coverIsVisible.current) {
@@ -213,20 +234,25 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   }), [bookmarkMode, folderRows, folders.error, folders.loading, folders.reload, selectBookmarkMode])
 
   const onPagerDrag = useCallback(() => alignNeighbors(), [alignNeighbors])
-  const { underline, pagerRef, pagerProps, settledPage, select: selectTab } = usePagedTabs({
+  const { underline, pagerRef, pagerProps, select: selectTab } = usePagedTabs({
     tabs, tab, width, enabled: focused && showTabs && tabsTop != null, reduced,
     activate: activateTab, onDragStart: onPagerDrag,
   })
-  const activeScrollHost = focused && showTabs && headerPosition === 'under' && settledPage != null && tabs[settledPage] === tab
-    ? scrollHosts[tab.id] : null
+  const bindPager = useCallback((pager: ScrollView | null) => {
+    pagerRef.current = pager
+    setPagerScrollHost(findNodeHandle(pager))
+  }, [pagerRef])
+  const activeScrollHost = focused && stickyTabs ? pagerScrollHost : null
   const accountId = value?.userId
   const viewerId = user?.userId
+  const hasSiteAtmosphere = site && !isBlocked && p.siteAtmosphere != null
   const tintedProfile = site || p.atmosphere !== undefined
   const renderRow = useCallback(({ item }: { item: ProfileActivityItem }) => 'folder' in item
     ? <ProfileBookmarkFolderRow folder={item.folder} userId={accountId ?? 0} />
     : 'comment' in item ? <ProfileCommentRow item={item} ownId={viewerId} />
-      : <ArticleCard article={'article' in item ? item.article : item} profile={!site} tintedProfile={tintedProfile} />,
-  [accountId, site, tintedProfile, viewerId])
+      : <ArticleCard article={'article' in item ? item.article : item} profile={!site} tintedProfile={tintedProfile}
+        transparentSurface={hasSiteAtmosphere} showLabel={site} />,
+  [accountId, hasSiteAtmosphere, site, tintedProfile, viewerId])
   useEffect(() => {
     if (!focused || !showTabs) return
     const index = tabs.indexOf(tab)
@@ -378,27 +404,34 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     </Page></WithoutNativeGlass>
   }
 
-  const vocabularyAction = hasVocabulary && ready && !isBlocked && <Pressable testID="profile-vocabulary"
-    accessibilityRole="button" onPress={() => router.push('/vocabulary')}
-    style={({ pressed }) => [styles.vocabularyAction, pressed && styles.pressed]}>
-    <View style={[styles.vocabularySurface, { backgroundColor: p.raised, borderColor: p.border }]}>
-      <Icon name="book-outline" size={13} color={p.foreground} />
-      <Text style={styles.vocabularyLabel}>{t('生词本', 'Vocabulary')}</Text>
-    </View>
-  </Pressable>
-
   const displayName = value?.username || (own ? user?.username : undefined)
-  const profileIdentity = displayName && <View pointerEvents="box-none"
-    style={[styles.profileIdentity, !!vocabularyAction && styles.profileIdentityWithAction]}>
-    <Text numberOfLines={vocabularyAction ? 1 : undefined} style={styles.profileName}>{displayName}</Text>
-    {vocabularyAction}
+  const profileIdentity = displayName && <View pointerEvents="box-none" style={styles.profileIdentity}>
+    <Text style={styles.profileName}>{displayName}</Text>
   </View>
 
   const onCover = !!value && !site && !isBlocked && coverVisible
-  const coverControls = onCover && !stickyTabs
+  const coverControls = onCover && p.hasCoverArtwork === true && coverReady && !stickyTabs
   const glassDark = coverControls ? p.coverStatusBarStyle === 'light' : p.dark
   const controlsRight = right + 16
-  const compactSideInset = Math.max(left + backButtonInset, controlsRight) + backButtonSize + 10
+  const showVocabulary = hasVocabulary && ready && !isBlocked
+  const showProfileMenu = !!value || showVocabulary
+  const extraControlWidth = showVocabulary ? backButtonSize + profileControlGap : 0
+  const compactSideInset = Math.max(left + backButtonInset, controlsRight + extraControlWidth) + backButtonSize + 10
+  const vocabularyLabel = t('我的生词本', 'My Vocabulary')
+  const openVocabulary = () => router.push('/vocabulary')
+  const vocabularyControl = showVocabulary && (glass && SystemGlassAction && hasVocabularyGlassButton
+    ? <SystemGlassAction icon="vocabulary" dark={glassDark}
+      style={styles.iconButton} buttonTestID="profile-vocabulary" buttonLabel={vocabularyLabel} onPress={openVocabulary} />
+    : <Pressable testID="profile-vocabulary" accessibilityRole="button" accessibilityLabel={vocabularyLabel}
+      onPress={openVocabulary} style={styles.iconButton}>
+      {({ pressed }) => <>
+        {glass ? <GlassControlSurface radius={18} pressed={pressed} style={styles.vocabularySurface} />
+          : <View pointerEvents="none" style={[styles.vocabularySurface, { backgroundColor: coverControls ? '#1618168c' : p.raised }]} />}
+        <Text allowFontScaling={false} style={[styles.vocabularyGlyph, {
+          color: coverControls ? '#fff' : p.foreground,
+        }, pressed && styles.pressed]}>V</Text>
+      </>}
+    </Pressable>)
   const moreLabel = t('更多', 'More')
   const menuIcon = <MenuGlyph overPhoto={coverControls} />
   const siteUrl = value?.urlKey ? (/^https?:\/\//i.test(value.urlKey) ? value.urlKey : 'https://' + value.urlKey) : undefined
@@ -408,7 +441,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     paddingLeft: left + backButtonInset,
     paddingRight: controlsRight,
     backgroundColor: site ? (SiteEdge ? undefined : siteToolbarColor)
-      : !stickyTabs && !onCover && !profile.loading ? p.background : undefined,
+      : !stickyTabs && !profile.loading && (!p.hasCoverArtwork || !onCover) ? p.background : undefined,
   }]}>
     <BackButton overPhoto={coverControls} glassDark={glassDark} />
     {site && compactSiteHeader && <View pointerEvents="none" style={[styles.siteCompactTitle, { top }]}>
@@ -419,17 +452,21 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
           title={value.username} ink={p.foreground} scalesText={allowTextScaling} pointSize={16} />}
       </View>
     </View>}
-    {hasVocabulary && !value && <View pointerEvents="none" style={[styles.siteCompactTitle, { top }]}>
+    {hasVocabulary && !value && <View pointerEvents="none" style={[styles.siteCompactTitle, { top, left: compactSideInset, right: compactSideInset }]}>
       <Text numberOfLines={1} accessibilityRole="header" style={styles.siteCompactText}>{user?.username || t('我的主页', 'My profile')}</Text>
     </View>}
-    {!!value && <NativeMenuButton label={moreLabel} testID="native-profile-menu" actions={actions} style={styles.iconButton} glassDark={glassDark}
-      fallback={<Pressable testID="native-profile-menu" accessibilityRole="button" accessibilityLabel={moreLabel}
-        accessibilityState={{ expanded: menuOpen }} onPress={() => setMenuOpen(true)}
-        style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}>
+    <View pointerEvents="box-none" style={styles.controlsTrailing}>
+      {vocabularyControl}
+      {showProfileMenu && <NativeMenuButton label={moreLabel} testID="native-profile-menu" actions={actions} style={styles.iconButton}
+        glassDark={glassDark}
+        fallback={<Pressable testID="native-profile-menu" accessibilityRole="button" accessibilityLabel={moreLabel}
+          accessibilityState={{ expanded: menuOpen }} onPress={() => setMenuOpen(true)}
+          style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}>
+          {menuIcon}
+        </Pressable>}>
         {menuIcon}
-      </Pressable>}>
-      {menuIcon}
-    </NativeMenuButton>}
+      </NativeMenuButton>}
+    </View>
   </View>
 
   const openRelations = () => router.push({ pathname: '/my-following', params: { userId: String(userId), direction } })
@@ -514,7 +551,6 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   </View> : value ? <View pointerEvents={showTabs ? 'box-none' : 'auto'}>
     {site ? <>
       <View onLayout={({ nativeEvent }) => { siteHeaderHeight.current = nativeEvent.layout.height }} style={[styles.siteHeader, { paddingTop: top + 54 }]}>
-        <SiteProfileAtmosphere palette={p} />
         <View style={styles.siteRow}>
           <Pressable testID="profile-site-logo" accessibilityRole={siteUrl ? 'link' : undefined} accessibilityLabel={siteUrl ? value.username : undefined}
             disabled={!siteUrl} onPress={() => openUrl(siteUrl, locale)}
@@ -570,9 +606,12 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
       : <>
         <Animated.View testID="profile-cover" pointerEvents="none" style={{ transform: [
           { translateY: coverStretch.lift }, reduced ? { scaleY: coverStretch.scale } : { scale: coverStretch.scale },
-        ] }}>
-          <ProfileCover height={coverHeight} userId={value.userId} name={value.username} avatar={value.avatar} cover={value.bgImage}
-            localAvatar={profile.localAvatar} localCover={profile.localCover} surfaceColor={p.atmosphere?.join ?? p.background} />
+        ], height: coverHeight, backgroundColor: p.background }}>
+          {p.hasCoverArtwork && <Animated.View pointerEvents="none" style={fadeLateCover && { opacity: coverOpacity }}>
+            <ProfileCover height={coverHeight} userId={value.userId} name={value.username} cover={cover}
+              localCover={profile.localCover} showInitial={false} surfaceColor={p.atmosphere?.join ?? p.background}
+              onCoverStatus={handleCoverStatus} />
+          </Animated.View>}
         </Animated.View>
         <View pointerEvents="box-none" style={styles.profileSummary}>
           <View pointerEvents="box-none" style={styles.profileRow}>
@@ -590,29 +629,16 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
             onPress={() => Alert.alert(t('简介', 'Bio'), description, [{ text: t('确认', 'OK') }])}>
             <Text style={styles.description}>{description}</Text>
           </Pressable>}
-          {!!value.labels?.length && <View pointerEvents="box-none" style={styles.tags}>
-            {value.labels.map((label) => {
-              const name = typeof label === 'string' ? label : label.label || label.name
-              if (!name) return null
-              return <Pressable key={name} accessibilityRole="button"
-                onPress={() => router.push({ pathname: '/label', params: { name, userId: String(userId) } })}
-                style={({ pressed }) => [styles.tag, { borderColor: p.dark ? '#ffffff40' : '#00000033' }, pressed && styles.pressed]}>
-                <Text style={[styles.tagSymbol, { color: p.green }]}>#</Text>
-                <Text numberOfLines={1} style={[styles.tagText, { color: p.green }]}>{name}</Text>
-              </Pressable>
-            })}
-          </View>}
           {!own && relationRow}
         </View>
       </>}
   </View> : !hasVocabulary && profile.loading ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-    <View style={{ height: coverHeight, backgroundColor: p.raised }} />
+    <View style={{ height: coverHeight }} />
     <View style={styles.profileSummary}>
       <View style={styles.profileRow}>
         <View style={[styles.profileAvatarFrame, { backgroundColor: p.raised, borderColor: p.background }]} />
       </View>
       <View style={[styles.pendingName, { backgroundColor: p.raised }]} />
-      <View style={[styles.pendingDescription, { backgroundColor: p.raised }]} />
     </View>
   </View> : <View pointerEvents="box-none" style={[styles.profileSummary, { paddingTop: top + 48 }]}>{profileIdentity}</View>
   handleScroll.current = (event) => {
@@ -631,16 +657,20 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     }
   }
   const tabsOrigin = tabsTop == null ? 0 : tabsTop - (stickyTabs ? pinOffset ?? 0 : 0)
-  const softEdgeTail = ProfileEdge && hasProfileEdgeTail ? profileSoftEdgeTail : 0
-  const chromeStyle = [styles.stickyHeader, { height: Math.max(compactHeight, tabsOrigin + tabsHeight + softEdgeTail) }]
-  const chromeBackground = stickyTabs ? p.background : 'transparent'
+  const softEdgeTail = hasProfileEdgeTail && ProfileEdge ? profileSoftEdgeTail : 0
+  const chromeStyle = [styles.stickyHeader, {
+    height: showTabs ? Math.max(compactHeight, tabsOrigin + tabsHeight + softEdgeTail) : top + backButtonSize,
+  }]
+  const chromeBackground = showTabs ? (stickyTabs ? p.background : 'transparent')
+    : SiteEdge ? siteToolbarColor : 'transparent'
+  const profileTabsRow = <ProfileTabs tabs={tabs} width={width} selection={tab} underline={underline} onSelect={selectTab}
+    nativeLabels={ProfileEdge != null} edgeTail={softEdgeTail} />
   const profileChrome = showTabs && <>
     {tabsTop != null && <Animated.View pointerEvents="box-none" style={[styles.stickyHeader, {
       backgroundColor: stickyTabs || p.atmosphere ? undefined : p.background,
       transform: [{ translateY: tabShift }],
     }]} onLayout={({ nativeEvent }) => setTabsHeight(nativeEvent.layout.height)}>
-      <ProfileTabs tabs={tabs} width={width} selection={tab} underline={underline} onSelect={selectTab} pinned={stickyTabs}
-        nativeLabels={ProfileEdge != null} edgeTail={softEdgeTail} />
+      {profileTabsRow}
     </Animated.View>}
     {value && <Animated.View pointerEvents="none" accessibilityElementsHidden={!stickyTabs}
       importantForAccessibility={stickyTabs ? 'auto' : 'no-hide-descendants'}
@@ -652,8 +682,8 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
         </View>
       </View>
     </Animated.View>}
-    {controls}
   </>
+  const headerChrome = <>{profileChrome}{controls}</>
   let empty: React.ReactNode = null
   if (!isBlocked) {
     if (profileUnavailable) empty = <AccountRetry style={{ minHeight: viewportHeight * 0.6 }}
@@ -665,31 +695,33 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   }
 
   return <PaletteProvider palette={p}><Page>
-    {focused && onCover && <StatusBar style={p.coverStatusBarStyle} />}
+    {hasSiteAtmosphere && <SiteProfileAtmosphere palette={p} />}
+    {focused && onCover && coverReady && <StatusBar style={p.coverStatusBarStyle} />}
     <View style={styles.refreshViewport}>
     <View style={styles.listFrame}>
     <View style={styles.listFrame} onLayout={({ nativeEvent }) => setViewportHeight(nativeEvent.layout.height)}>
-      {showTabs ? <>
-        <Animated.ScrollView ref={pagerRef} {...pagerProps} testID="profile-pager"
-          style={[styles.listFrame, tabsTop == null && styles.hiddenPager]}>
+      {showProfilePager ? <>
+        <Animated.ScrollView ref={bindPager} {...pagerProps} testID="profile-pager"
+          pointerEvents={showTabs ? 'auto' : 'none'} style={[styles.listFrame, pagerHeaderHeight == null && styles.hiddenPager]}>
           {tabs.map((page, index) => {
             const selected = page.id === tab.id
-            const placeholder = !value ? empty : undefined
+            const active = showTabs && selected
+            const placeholder = !value ? (selected ? empty : null) : undefined
             return <View key={page.id} collapsable={false} accessibilityElementsHidden={!selected}
               importantForAccessibility={selected ? 'auto' : 'no-hide-descendants'}
               style={[styles.pagerPage, { width }]}>
-              <ProfileActivityList tab={page} store={activityStore} own={own} active={selected && focused} prepare={selected}
-                {...bindings[index]} onScrollHostChange={ProfileEdge ? reportScrollHosts[index] : undefined}
-                onScroll={selected ? pullRefresh.onScroll : undefined}
-                onScrollBeginDrag={selected && pullRefresh.custom ? pullRefresh.onScrollBeginDrag : undefined}
-                onScrollEndDrag={selected && pullRefresh.custom ? pullRefresh.onScrollEndDrag : undefined}
-                onScrollSettled={selected ? settle : undefined}
-                headerHeight={(tabsTop ?? 0) + tabsHeight}
+              {(showTabs || selected) && <ProfileActivityList tab={page} store={activityStore} own={own} active={active && focused} prepare={active} disabled={!showTabs}
+                {...bindings[index]}
+                onScroll={active ? pullRefresh.onScroll : undefined}
+                onScrollBeginDrag={active && pullRefresh.custom ? pullRefresh.onScrollBeginDrag : undefined}
+                onScrollEndDrag={active && pullRefresh.custom ? pullRefresh.onScrollEndDrag : undefined}
+                onScrollSettled={active ? settle : undefined}
+                headerHeight={(pagerHeaderHeight ?? 0) + tabsHeight}
                 minHeight={pinOffset == null || !viewportHeight ? undefined : viewportHeight + pinOffset}
                 paddingBottom={bottom} fallbackPosts={page.id === 'posts' ? value?.submitList : undefined}
                 saved={page.id === 'saved' ? savedList : undefined} placeholder={placeholder}
                 onRefresh={own && selected && Platform.OS !== 'ios' ? refresh : undefined} refreshing={selected && refreshing}
-                refreshTint={onCover ? '#fff' : p.green} renderItem={renderRow} />
+                refreshTint={coverControls ? '#fff' : p.green} renderItem={renderRow} />}
             </View>
           })}
         </Animated.ScrollView>
@@ -697,8 +729,11 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
           importantForAccessibility={stickyTabs ? 'no-hide-descendants' : 'auto'}
           style={[styles.stickyHeader, { opacity: expandedHeaderOpacity, transform: [{ translateY: headerShift }],
             paddingBottom: p.atmosphere ? tabsHeight : 0 }]}>
-          {p.atmosphere && <ProfileAtmosphere palette={p} throughTabs style={{ top: coverHeight }} />}
-          <View pointerEvents="box-none" onLayout={({ nativeEvent }) => setTabsTop(nativeEvent.layout.height)}>
+          {p.atmosphere && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFillObject, fadeLateCover && { opacity: coverOpacity }]}>
+            <ProfileAtmosphere palette={p} throughTabs style={{ top: coverHeight }} />
+          </Animated.View>}
+          <View key={showTabs ? 'profile-header' : 'pending-header'} pointerEvents="box-none"
+            onLayout={({ nativeEvent }) => (showTabs ? setTabsTop : setPendingHeaderHeight)(nativeEvent.layout.height)}>
             {header}
           </View>
         </Animated.View>
@@ -708,18 +743,14 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
         fallbackPosts={tab.id === 'posts' ? value?.submitList : undefined} disabled={isBlocked || !value}
         placeholder={empty} emptyLabel={site && !value?.rss?.length ? t('暂无 RSS 订阅源', 'No RSS feeds yet') : undefined}
         site={site} onRefresh={own || site ? refresh : undefined} refreshing={refreshing}
-        refreshTint={onCover ? '#fff' : p.green} renderItem={renderRow} />}
+        refreshTint={coverControls ? '#fff' : p.green} renderItem={renderRow} />}
     </View>
-    {profileChrome ? (ProfileEdge
-      ? <ProfileEdge pointerEvents="box-none" style={chromeStyle} fallbackColor={chromeBackground}
+    {ProfileEdge ? <ProfileEdge pointerEvents="box-none" style={chromeStyle} fallbackColor={chromeBackground}
         softStyle={hasSoftScrollEdgeStyle || undefined} automaticStyle={!hasSoftScrollEdgeStyle}
-        scrollHostTag={activeScrollHost ?? null}>{profileChrome}</ProfileEdge>
-      : <View pointerEvents="box-none" style={[chromeStyle, { backgroundColor: chromeBackground }]}>{profileChrome}</View>)
-      : SiteEdge ? <SiteEdge pointerEvents="box-none" style={[styles.stickyHeader, { height: top + backButtonSize }]}
-        fallbackColor={siteToolbarColor} scrollHostTag={siteScrollHost} softStyle={hasSoftScrollEdgeStyle || undefined}
-        automaticStyle={!hasSoftScrollEdgeStyle}>{controls}</SiteEdge> : controls}
+        scrollHostTag={showTabs ? activeScrollHost : SiteEdge ? siteScrollHost : null}>{headerChrome}</ProfileEdge>
+      : <View pointerEvents="box-none" style={[chromeStyle, { backgroundColor: chromeBackground }]}>{headerChrome}</View>}
     </View>
-    {onCover && <PullRefreshIndicator pull={pullRefresh} top={top + 6} overCover
+    {onCover && <PullRefreshIndicator pull={pullRefresh} top={top + 6} overCover={coverControls}
       accessibilityLabel={t('正在刷新个人主页', 'Refreshing profile')} />}
     </View>
     {!hasNativeMenu && <AnchoredMenu variant="profile" anchor={menuOpen ? { top: top + backButtonSize, right: controlsRight } : undefined}
@@ -749,31 +780,51 @@ function SiteLogo({ uri, name, local }: { uri?: string; name?: string; local: bo
   </View>
 }
 
-const ProfileTabs = memo(function ProfileTabs({ tabs, selection, underline, onSelect, width, pinned, nativeLabels, edgeTail }: {
+const ProfileTabs = memo(function ProfileTabs({ tabs, selection, underline, onSelect, width, nativeLabels, edgeTail }: {
   tabs: readonly Tab[]
   selection: Tab; underline: Animated.AnimatedInterpolation<number>; onSelect: (item: Tab) => void; width: number
-  pinned: boolean; nativeLabels: boolean; edgeTail: number
+  nativeLabels: boolean; edgeTail: number
 }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const p = usePalette()
   const allowTextScaling = useAllowTextScaling()
+  const { fontScale } = useWindowDimensions()
   const ProfileLabel = nativeLabels ? SystemHomeChannelLabel : null
-  const inset = tabs.length > 4 ? 8 : 16
+  const naturalSpacing = locale === 'en'
+  const compactSpacing = width < 360 || (allowTextScaling && fontScale > 1.25)
+  const equalInset = tabs.length > 4 ? 8 : 16
+  const inset = naturalSpacing ? (compactSpacing ? 12 : 20) : equalInset
   const labelSize = tabs.length > 4 ? 13 : 15
-  const tabWidth = Math.max(0, width - inset * 2) / tabs.length
-  const offset = useMemo(() => Animated.multiply(underline, tabWidth), [tabWidth, underline])
+  const [tabCenters, setTabCenters] = useState<Partial<Record<Tab['id'], number>>>({})
+  const measured = naturalSpacing && tabs.every(({ id }) => tabCenters[id] != null)
+  const offset = useMemo(() => {
+    const tabWidth = Math.max(0, width - inset * 2) / tabs.length
+    return underline.interpolate({
+      inputRange: tabs.map((_, index) => index),
+      outputRange: tabs.map(({ id }, index) => (measured ? tabCenters[id]! : inset + tabWidth * (index + 0.5)) - 11),
+      extrapolate: 'clamp',
+    })
+  }, [inset, measured, tabCenters, tabs, underline, width])
 
-  return <View accessibilityRole="tablist" style={[styles.tabs, { paddingHorizontal: inset, borderColor: pinned ? 'transparent' : p.border }]}>
+  return <View accessibilityRole="tablist" style={[styles.tabs, {
+    paddingHorizontal: inset, ...naturalSpacing && { justifyContent: 'space-between', columnGap: compactSpacing ? 8 : 12 },
+  }]}>
     {tabs.map((item) => {
       const selected = item.id === selection.id
       const title = t(item.zh, item.en)
       const ink = selected ? p.foreground : p.secondary
+      const textStyle = [styles.tabText, { fontSize: labelSize, color: ink, fontWeight: selected ? '500' : '400' } as const]
       return <Pressable key={item.id} testID={`profile-tab-${item.id}`} accessibilityRole="tab" accessibilityLabel={title}
         accessibilityState={{ selected }} onPress={() => onSelect(item)}
-        style={({ pressed }) => [styles.tab, pressed && styles.pressed]}>
-        <View pointerEvents="none" style={styles.tabLabel}>
+        hitSlop={naturalSpacing ? { left: 7, right: 7, top: 2, bottom: 2 } : undefined}
+        onLayout={naturalSpacing ? ({ nativeEvent: { layout } }) => {
+          const center = layout.x + layout.width / 2
+          setTabCenters((previous) => previous[item.id] === center ? previous : { ...previous, [item.id]: center })
+        } : undefined}
+        style={({ pressed }) => [styles.tab, naturalSpacing && styles.intrinsicTab, pressed && styles.pressed]}>
+        <View pointerEvents="none" style={naturalSpacing ? styles.intrinsicTabLabel : styles.tabLabel}>
           <Text dynamicTypeRamp="headline" maxFontSizeMultiplier={1.4} numberOfLines={1}
-            style={[styles.tabText, { fontSize: labelSize, color: ProfileLabel ? 'transparent' : ink, fontWeight: selected ? '500' : '400' }]}>
+            style={[textStyle, ProfileLabel && styles.tabTextMeasure, naturalSpacing && styles.tabTextWidth]}>
             {title}
           </Text>
           {ProfileLabel && <ProfileLabel pointerEvents="none" style={StyleSheet.absoluteFillObject}
@@ -782,8 +833,8 @@ const ProfileTabs = memo(function ProfileTabs({ tabs, selection, underline, onSe
         </View>
       </Pressable>
     })}
-    {tabWidth > 0 && <Animated.View pointerEvents="none" style={[styles.underline, {
-      left: inset + tabWidth / 2 - 11, backgroundColor: p.green,
+    {width > inset * 2 && (!naturalSpacing || measured) && <Animated.View pointerEvents="none" style={[styles.underline, {
+      left: 0, backgroundColor: p.green,
       transform: [{ translateX: offset }],
     }]} />}
   </View>
@@ -840,6 +891,7 @@ const styles = StyleSheet.create({
   compactProfileIdentity: { maxWidth: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
   compactProfileName: { flexShrink: 1, minWidth: 0, fontSize: 15, lineHeight: 20, fontWeight: '700' },
   controls: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  controlsTrailing: { flexDirection: 'row', alignItems: 'center', gap: profileControlGap },
   iconButton: { width: backButtonSize, height: backButtonSize, alignItems: 'center', justifyContent: 'center' },
   noticeWrap: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 32 },
   notice: { color: '#fff', backgroundColor: '#000c', textAlign: 'center', paddingHorizontal: 15, paddingVertical: 10, borderRadius: 8,
@@ -867,21 +919,17 @@ const styles = StyleSheet.create({
   ratingStars: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   profileSummary: { paddingHorizontal: 15 },
   profileIdentity: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 16 },
-  profileIdentityWithAction: { marginTop: 5 },
   profileName: { fontSize: 18, lineHeight: 22, fontWeight: '800', flexShrink: 1, minWidth: 0 },
   profileRow: { minHeight: 60, marginTop: -26, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
   profileAvatarFrame: { width: 60, height: 60, borderWidth: 2, borderRadius: 30 },
-  pendingName: { width: 116, height: 18, marginTop: 18, borderRadius: 4 },
-  pendingDescription: { width: 76, height: 13, marginTop: 9, marginBottom: 27, borderRadius: 4 },
+  pendingName: { width: 116, height: 22, marginTop: 16, borderRadius: 4 },
   profileDescription: { marginTop: 12 },
   editAction: { minHeight: 44, justifyContent: 'center', flexShrink: 1 },
   editSurface: { minHeight: 30, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 5,
     borderRadius: 16, borderWidth: StyleSheet.hairlineWidth },
   editLabel: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
-  vocabularyAction: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
-  vocabularySurface: { minHeight: 26, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8,
-    borderRadius: 13, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth },
-  vocabularyLabel: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  vocabularySurface: { position: 'absolute', top: 4, right: 4, bottom: 4, left: 4, borderRadius: 18 },
+  vocabularyGlyph: { fontFamily: Platform.select({ ios: 'Georgia', default: 'serif' }), fontSize: 17, fontWeight: '600' },
   name: { fontSize: 18, lineHeight: 23.4, fontWeight: '600' },
   description: { fontSize: 15, lineHeight: 22 },
   follow: { minWidth: 64, minHeight: 44, paddingHorizontal: 16, paddingVertical: 10, flexShrink: 1,
@@ -889,16 +937,15 @@ const styles = StyleSheet.create({
   followText: { fontSize: 14, lineHeight: 20, fontWeight: '600', textAlign: 'center' },
   measureOnly: { opacity: 0 },
   followFallback: { borderRadius: 22, borderWidth: StyleSheet.hairlineWidth },
-  tabs: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth },
+  tabs: { flexDirection: 'row' },
   tab: { flex: 1, minWidth: 0, paddingTop: 12, paddingBottom: 10, alignItems: 'center', justifyContent: 'center' },
+  intrinsicTab: { flex: 0, flexShrink: 1 },
   tabLabel: { width: '100%' },
+  intrinsicTabLabel: { maxWidth: '100%' },
   tabText: { textAlign: 'center', lineHeight: 18 },
+  tabTextMeasure: { color: 'transparent' },
+  tabTextWidth: { fontWeight: '500' },
   underline: { position: 'absolute', bottom: 0, width: 22, height: 3, borderRadius: 3 },
-  tags: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 12, rowGap: 8, marginTop: 14, paddingVertical: 6 },
-  tag: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%', borderRadius: 18, paddingVertical: 3, paddingHorizontal: 10,
-    borderWidth: StyleSheet.hairlineWidth },
-  tagSymbol: { fontSize: 12, fontWeight: '600' },
-  tagText: { fontSize: 12, fontWeight: '500', flexShrink: 1 },
   userRelations: { paddingTop: 4, paddingBottom: 12 },
   siteRelations: { minHeight: 44, gap: 5, paddingVertical: 3 },
   siteRelationAvatars: { flexDirection: 'row', flexWrap: 'nowrap', gap: siteSubscriberAvatarGap },

@@ -2,18 +2,23 @@ import type { Article } from './api'
 
 const previewLimit = 12
 const previewLifetime = 60_000
-type ArticlePreview = Pick<Article, 'title' | 'translatedTitleZh' | 'contentLang' | 'source' | 'url'
-  | 'userId' | 'username' | 'userName' | 'userAvatar' | 'gmtCreate'>
+const previewExcerptLimit = 360
+type ArticlePreview = Pick<Article, 'source' | 'userId' | 'username' | 'userName' | 'userAvatar' | 'gmtCreate'> & {
+  title?: string
+  excerpt?: string
+}
 const previews = new Map<string, { article: ArticlePreview; expiresAt: number }>()
 const keyFor = (articleId: number, viewerId?: number | null) => `${viewerId ?? 'guest'}:${articleId}`
 
-export function rememberArticlePreview(article: Article, viewerId?: number | null) {
+export function rememberArticlePreview(article: Article, viewerId: number | null | undefined,
+  { title, excerpt }: Pick<ArticlePreview, 'title' | 'excerpt'>) {
   const key = keyFor(article.articleId, viewerId)
   previews.delete(key)
   if (article.mod === 'pending' || article.mod === 'rejected') return
-  const { title, translatedTitleZh, contentLang, source, url, userId, username, userName, userAvatar, gmtCreate } = article
+  const { source, userId, username, userName, userAvatar, avatar, gmtCreate } = article
   previews.set(key, {
-    article: { title, translatedTitleZh, contentLang, source, url, userId, username, userName, userAvatar, gmtCreate },
+    article: { title, excerpt: excerpt?.slice(0, previewExcerptLimit).trimEnd(),
+      source, userId, username, userName, userAvatar: userAvatar || avatar, gmtCreate },
     expiresAt: Date.now() + previewLifetime,
   })
   if (previews.size > previewLimit) {

@@ -27,7 +27,7 @@ export function useFeed(kind: FeedKind, accountId?: number, sessionReady = true)
   const dismissed = useRef(new Set<number>())
 
   const load = useCallback(async (reset = false, refresh = false, reconnect = false) => {
-    if (!canRequest.current && !cachedKind) return
+    if (!canRequest.current) return
     if (!reset && (active.current || (!current.current.more && !reconnect))) return
     active.current?.abort()
     if (reset) nextRound.current = null
@@ -56,7 +56,7 @@ export function useFeed(kind: FeedKind, accountId?: number, sessionReady = true)
       return true
     }
     try {
-      if (cachedKind && (!canRequest.current || (!reset && !reconnect && current.current.offline && Date.now() < retryOnlineAt.current))) {
+      if (cachedKind && !reset && !reconnect && current.current.offline && Date.now() < retryOnlineAt.current) {
         await readOffline()
         return
       }
@@ -81,13 +81,13 @@ export function useFeed(kind: FeedKind, accountId?: number, sessionReady = true)
       }
       if (controller.signal.aborted) return
       const response: FeedResponse = Array.isArray(result) ? { items: result } : result
+      if (cachedKind && !Array.isArray(response?.items)) throw new Error('Invalid feed response')
       const items = response?.items || []
       const sessionChanged = response?.sessionReset || (kind === 'discover' && previous.recommId && response?.recommId && response.recommId !== previous.recommId)
       if (cachedKind) {
         retryOnlineAt.current = 0
         if (kind === 'today') void warmToday()
         if (kind === 'discover') warmForYou(items)
-        if (!items.length && await readOffline()) return
       }
       const previousItems = sessionChanged ? [] : (!reset && current.current.offline ? current.current.items : previous.items)
       const previousIds = new Set(previousItems.map((item) => item.articleId))
@@ -145,7 +145,6 @@ export function useFeed(kind: FeedKind, accountId?: number, sessionReady = true)
   }, [accountId, cachedKind, kind])
 
   useEffect(() => {
-    const lifetime = new AbortController()
     dismissed.current.clear()
     nextRound.current = null
     current.current = initial
@@ -154,22 +153,11 @@ export function useFeed(kind: FeedKind, accountId?: number, sessionReady = true)
     setLoading(true)
     setError(null)
     retryOnlineAt.current = 0
-    if (cachedKind) {
-      void offlineFeed(cachedKind, accountId).then((items) => {
-        if (lifetime.signal.aborted || current.current.page) return
-        const next = { ...initial, offline: true, items: items.slice(0, size), page: 1, more: items.length > size }
-        current.current = next
-        setData(next)
-      }).catch(() => {}).finally(() => {
-        if (!lifetime.signal.aborted && !active.current) setLoading(false)
-      })
-    }
     return () => {
-      lifetime.abort()
       active.current?.abort()
       active.current = null
     }
-  }, [accountId, cachedKind, kind])
+  }, [accountId, kind])
   useEffect(() => {
     if (sessionReady) void load(true)
   }, [load, sessionReady])

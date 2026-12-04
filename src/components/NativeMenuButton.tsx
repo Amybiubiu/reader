@@ -1,6 +1,6 @@
 import { requireNativeViewManager, requireOptionalNativeModule } from 'expo-modules-core'
 import type { ReactNode } from 'react'
-import { Platform, StyleSheet, View, type NativeSyntheticEvent, type StyleProp, type ViewProps, type ViewStyle } from 'react-native'
+import { Platform, StyleSheet, View, type ColorValue, type NativeSyntheticEvent, type StyleProp, type ViewProps, type ViewStyle } from 'react-native'
 import { useNativeGlass } from '../lib/useNativeGlass'
 
 export type NativeMenuAction = {
@@ -19,21 +19,26 @@ type NativeProps = ViewProps & {
   buttonLabel: string
   buttonTestID?: string
   glassDark?: boolean
+  clearGlass?: boolean
   items: MenuItem[]
   onMenuAction: (event: NativeSyntheticEvent<{ id: string }>) => void
 }
 
 const nativeMenu = Platform.OS === 'ios'
-  ? requireOptionalNativeModule<{ available: boolean; supportsGlassButtons?: boolean }>('ReedNativeMenu')
+  ? requireOptionalNativeModule<{
+    available: boolean; supportsGlassButtons?: boolean; supportsClearGlassButtons?: boolean; supportsVocabularyGlassButton?: boolean
+  }>('ReedNativeMenu')
   : null
 const MenuView = nativeMenu?.available === true
   ? requireNativeViewManager<NativeProps>('ReedNativeMenu')
   : null
 
 export const hasNativeMenu = MenuView != null
+export const hasClearGlassButtons = nativeMenu?.supportsClearGlassButtons === true
+export const hasVocabularyGlassButton = nativeMenu?.supportsVocabularyGlassButton === true
 export const SystemGlassAction = nativeMenu?.supportsGlassButtons
   ? requireNativeViewManager<ViewProps & {
-    icon?: 'back'; title?: string; dark: boolean; disabled?: boolean
+    icon?: 'back' | 'close' | 'vocabulary'; title?: string; dark: boolean; disabled?: boolean; clearGlass?: boolean; alignLeading?: boolean; ink?: ColorValue
     buttonLabel: string; buttonTestID?: string; onPress: () => void
   }>('ReedNativeMenu', 'ReedGlassActionView') : null
 
@@ -49,7 +54,7 @@ function findAction(actions: readonly NativeMenuAction[], id: string): NativeMen
   }
 }
 
-export function NativeMenuButton({ label, actions, fallback, children, style, testID, hitSlop = 0, glassDark }: {
+export function NativeMenuButton({ label, actions, fallback, children, style, testID, hitSlop = 0, glassDark, clearGlass }: {
   label: string
   actions: readonly NativeMenuAction[]
   fallback: ReactNode
@@ -58,6 +63,7 @@ export function NativeMenuButton({ label, actions, fallback, children, style, te
   testID?: string
   hitSlop?: number
   glassDark?: boolean
+  clearGlass?: boolean
 }) {
   const nativeGlass = useNativeGlass() && nativeMenu?.supportsGlassButtons && glassDark !== undefined
   if (!MenuView || !actions.length) return fallback
@@ -70,6 +76,7 @@ export function NativeMenuButton({ label, actions, fallback, children, style, te
     <MenuView style={[StyleSheet.absoluteFill, hitSlop > 0 && {
       top: -hitSlop, bottom: -hitSlop, left: -hitSlop, right: -hitSlop,
     }]} buttonLabel={label} buttonTestID={testID} items={items} {...nativeGlass && { glassDark }}
+      {...nativeGlass && hasClearGlassButtons && { clearGlass }}
       onMenuAction={({ nativeEvent }) => {
         const action = findAction(actions, nativeEvent.id)
         if (action && !action.disabled) action.run()

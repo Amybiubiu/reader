@@ -11,10 +11,12 @@ export function vocabularyContexts(hit: PostWordHit): VocabularyContext[] {
   const start = Math.max(0, hit.character - origin)
   const end = start + hit.word.length
   if (start >= source.length || end > source.length) return [{ text: hit.word, character: hit.character }]
+  const continuous = source.replace(/\u2028/g, ' ')
   const segments = typeof Intl.Segmenter === 'function'
-    ? Array.from(new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(source), ({ index, segment }) => ({ index, text: segment }))
-    : Array.from(source.matchAll(/[^.!?。！？\n]+(?:[.!?。！？]+[”’"']*)?/gu), (match) => ({ index: match.index, text: match[0] }))
-  const covered = segments.filter(({ index, text }) => index < end && index + text.length > start)
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(continuous), ({ index, segment }) => ({ index, length: segment.length }))
+    : Array.from(continuous.matchAll(/[^.!?。！？\n]+(?:[.!?。！？]+[”’"']*)?/gu), (match) => ({ index: match.index, length: match[0].length }))
+  const covered = segments.filter(({ index, length }) => index < end && index + length > start)
+    .map(({ index, length }) => ({ index, text: source.slice(index, index + length) }))
   return covered.length ? covered.map(({ index, text }) => ({
     text: text.trim(), character: origin + index + text.length - text.trimStart().length,
   })).filter(({ text }) => text.length > 0) : [{ text: hit.word, character: hit.character }]
@@ -40,4 +42,16 @@ export function vocabularySentenceId(articleId: string, edition: string, sentenc
 
 export function vocabularySourcePrefix(text: string) {
   return Array.from(text.split(/[\r\n\u2028]/u, 1)[0]).slice(0, 60).join('').trimEnd()
+}
+
+export function completeSavedWord(sentence: string, term: VocabularyTerm): VocabularyTerm {
+  const { start, text } = term
+  const end = start + text.length
+  if (term.kind === 'passage' || !/^[a-z]+(?:['’‑-][a-z]+)*$/i.test(text) ||
+      sentence.slice(start, end) !== text || !/[a-z]/i.test((sentence[start - 1] ?? '') + (sentence[end] ?? ''))) return term
+  for (const match of sentence.matchAll(/[a-z]+(?:['’‑-][a-z]+)*/gi)) {
+    if (match.index > start) break
+    if (match.index + match[0].length >= end) return { ...term, text: match[0], start: match.index }
+  }
+  return term
 }

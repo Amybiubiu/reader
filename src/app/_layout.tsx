@@ -76,10 +76,10 @@ function AppNavigation() {
         <Stack.Screen name="word-lookup" options={{
           headerShown: false,
           presentation: Platform.OS === 'web' ? 'modal' : 'formSheet',
-          sheetAllowedDetents: [0.52, 0.94],
+          sheetAllowedDetents: [0.5, 0.9],
           sheetInitialDetentIndex: 0,
           sheetGrabberVisible: true,
-          contentStyle: { backgroundColor: p.dark ? '#161616' : '#fff' },
+          contentStyle: { backgroundColor: Platform.OS === 'ios' ? 'transparent' : p.background },
         }} />
         <Stack.Screen name="reader-appearance" options={{
           headerShown: false,

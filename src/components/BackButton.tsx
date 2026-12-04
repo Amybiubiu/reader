@@ -3,7 +3,7 @@ import { useI18n } from '../lib/i18n'
 import { usePalette } from '../lib/state'
 import { useNativeGlass } from '../lib/useNativeGlass'
 import { GlassControlSurface } from './GlassControl'
-import { SystemGlassAction } from './NativeMenuButton'
+import { hasClearGlassButtons, SystemGlassAction } from './NativeMenuButton'
 import { ReedGlyph } from './ReedGlyph'
 import { back } from './ui'
 
@@ -13,18 +13,20 @@ export const backButtonInset = usesModernNavigationBar ? 20 : 16
 const surfaceSize = 36
 const surfaceInset = (backButtonSize - surfaceSize) / 2
 
-export function BackButton({ label, onPress = back, overPhoto = false, tintColor, style, glassDark }: {
+export function BackButton({ label, onPress = back, overPhoto = false, tintColor, style, glassDark, clearGlass }: {
   label?: string
   onPress?: () => void
   overPhoto?: boolean
   tintColor?: string
   style?: StyleProp<ViewStyle>
   glassDark?: boolean
+  clearGlass?: boolean
 }) {
   const { t } = useI18n()
   const p = usePalette()
   const glass = useNativeGlass()
   if (glass && SystemGlassAction && glassDark !== undefined) return <SystemGlassAction icon="back" dark={glassDark}
+    {...hasClearGlassButtons && { clearGlass }}
     style={[styles.target, style]} buttonTestID="page-back" buttonLabel={label ?? t('返回', 'Back')} onPress={onPress} />
   return <Pressable testID="page-back" accessibilityRole="button" accessibilityLabel={label ?? t('返回', 'Back')}
     onPress={onPress} style={[styles.target, style]}>

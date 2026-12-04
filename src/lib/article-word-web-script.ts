@@ -127,8 +127,10 @@ export const articleWordWebScript = String.raw`
     preceding.setEnd(firstBlock, 0);
     const blockStart = preceding.toString().length;
     const within = character - blockStart;
-    const windowStart = Math.max(0, within - 1200);
-    const contextText = contextRange.toString().slice(windowStart, within + text.length + 1200);
+    const windowStart = Math.max(0, within - vocabularyContextPadding);
+    // Source HTML often wraps a single sentence onto multiple lines.
+    const contextText = contextRange.toString().slice(windowStart, within + text.length + vocabularyContextPadding)
+      .replace(/\r/g, ' ').replace(/\n/g, '\u2028');
     return { word: text, character, offsetY: Math.max(0, rect.top - main.getBoundingClientRect().top),
       context: { text: contextText, character: blockStart + windowStart } };
   };

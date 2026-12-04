@@ -3,7 +3,8 @@ const { readFileSync, writeFileSync } = require('node:fs')
 // The article replaces Look Up in WebKit's selection menu. Other WebViews keep
 // react-native-webview's existing menuItems behavior.
 const file = require.resolve('react-native-webview/apple/RNCWebViewImpl.m')
-let source = readFileSync(file, 'utf8')
+const originalSource = readFileSync(file, 'utf8')
+let source = originalSource
 const marker = 'ReedArticleSelectionMenuItem'
 const previousMenuInsertion = `      if (vocabularyItem && builder.system == UIMenuSystem.contextSystem) {
         __weak RNCWKWebView *webView = self;`
@@ -22,6 +23,7 @@ const lookupReplacement = previousLookupReplacement.replace(removeDictionaryComm
 ${removeDictionaryCommand}`)
 const previousActionTitle = 'UIAction *lookup = [UIAction actionWithTitle:vocabularyItem[@"label"]'
 const actionTitle = 'UIAction *lookup = [UIAction actionWithTitle:lookupTitle'
+const lookupImage = '[UIImage systemImageNamed:@"magnifyingglass"]'
 const responderAction = `- (BOOL)canPerformAction:(SEL)action
               withSender:(id)sender{`
 const lookupActionGuard = `${responderAction}
@@ -88,8 +90,12 @@ if (source.includes(marker)) {
       replace(responderAction, lookupActionGuard)
     }
     replace(previousActionTitle, actionTitle)
-    writeFileSync(file, source)
   }
+  const lookupIdentifier = '\n                                        identifier:@"com.reeddaily.vocabulary-lookup"'
+  if (!source.includes(`image:${lookupImage}${lookupIdentifier}`)) {
+    replace(`image:nil${lookupIdentifier}`, `image:${lookupImage}${lookupIdentifier}`)
+  }
+  if (source !== originalSource) writeFileSync(file, source)
   process.exit(0)
 }
 
@@ -125,7 +131,7 @@ replace(`    if (@available(iOS 16.0, *)) {
     if (@available(iOS 16.0, *)) {
 ${lookupReplacement}
         ${actionTitle}
-                                             image:nil
+                                             image:${lookupImage}
                                         identifier:@"com.reeddaily.vocabulary-lookup"
                                            handler:^(__unused UIAction *action) {
           [webView evaluateJavaScript:@"window.reedLookUpSelection?.()" completionHandler:nil];

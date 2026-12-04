@@ -3,8 +3,10 @@ import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { useI18n } from '../lib/i18n'
 import { usePalette } from '../lib/state'
+import { useNativeGlass } from '../lib/useNativeGlass'
 import type { VocabularySentence, VocabularyTerm } from '../learning/reading-types'
 import { NativeSentenceTranslation } from './NativeArticleText'
+import { SystemGlassAction } from './NativeMenuButton'
 import { VocabularySentenceText } from './VocabularySentenceText'
 import { ReedGlyph } from './ReedGlyph'
 import { Text } from './ui'
@@ -60,77 +62,89 @@ export function ArticleVocabularyDialog({ word, sentence, translation, terms, sa
   onToggleCollection: () => void
 }) {
   const { t } = useI18n()
-  const { dark } = usePalette()
-  const background = dark ? '#161616' : '#fff'
-  const ink = dark ? '#fff' : '#111'
-  const secondary = dark ? '#b8b8b8' : '#595959'
-  const separator = dark ? '#434343' : '#d9d9d9'
-  const raised = dark ? '#303030' : '#f2f2f2'
+  const p = usePalette()
+  const glass = useNativeGlass()
   const loading = t('正在查询…', 'Looking up…')
+  const closeLabel = t('关闭', 'Close')
   const collectionAction = collected ? t('从生词本移除', 'Remove from Vocabulary') : t('添加到生词本', 'Add to Vocabulary')
+  const collectionTestID = collected ? 'offline-word-remove' : 'offline-word-add'
+  const sectionTitle = [styles.contextTitle, { color: p.secondary }]
 
   return <SafeAreaView testID="offline-word-dialog" accessibilityViewIsModal edges={['bottom', 'left', 'right']}
-    style={[styles.sheet, { backgroundColor: background }]}>
-    <View style={styles.toolbar}>
-      <Text style={[styles.toolbarTitle, { color: secondary }]}>{t('查询', 'Look Up')}</Text>
-      <Pressable testID="offline-word-close" accessibilityRole="button" accessibilityLabel={t('关闭', 'Close')}
-        onPress={onClose} style={({ pressed }) => [styles.close, { backgroundColor: raised }, pressed && styles.pressed]}>
-        <ReedGlyph name="close" size={18} color={ink} />
-      </Pressable>
+    style={[styles.sheet, !glass && { backgroundColor: p.background }]}>
+    <View style={[styles.toolbar, styles.gutter]}>
+      <Text accessibilityRole="header" accessibilityLanguage={word && /^[a-z]/i.test(word) ? 'en' : undefined}
+        dynamicTypeRamp={word ? 'title2' : 'title3'} style={word ? styles.word : styles.passageTitle}>
+        {word || t('查询', 'Look Up')}
+      </Text>
+      {glass && SystemGlassAction
+        ? <SystemGlassAction icon="close" dark={p.dark} ink={p.foreground} buttonLabel={closeLabel}
+          buttonTestID="offline-word-close" onPress={onClose} style={styles.close} />
+        : <Pressable testID="offline-word-close" accessibilityRole="button" accessibilityLabel={closeLabel}
+          onPress={onClose} style={({ pressed }) => [styles.close, { backgroundColor: p.raised }, pressed && styles.pressed]}>
+          <ReedGlyph name="close" size={16} color={p.foreground} />
+        </Pressable>}
     </View>
-    <ScrollView style={styles.content} contentContainerStyle={styles.details} bounces={false}>
-      {!!word && <Text accessibilityRole="header" accessibilityLanguage={/^[a-z]/i.test(word) ? 'en' : undefined}
-        style={[styles.word, { color: ink }]}>{word}</Text>}
+    <ScrollView style={styles.content} contentContainerStyle={[styles.details, styles.gutter]}
+      contentInsetAdjustmentBehavior="never">
       {!!word && <Text testID="offline-word-definition"
         accessibilityLanguage={/\p{Script=Han}/u.test(meaning) ? 'zh-CN' : undefined}
-        style={[styles.definition, { color: meaning ? ink : secondary }]}>
-        {meaning || (lookupPending ? loading : t('暂无释义', 'No definition available'))}
+        style={[styles.definition, { color: meaning ? p.foreground : p.secondary }]}>
+        {meaning || t('暂无释义', 'No definition available')}
       </Text>}
-      <Text style={[styles.contextTitle, { color: secondary }]}>{t('原文上下文', 'Original context')}</Text>
-      <Text testID="offline-word-context" style={[styles.context, { color: ink, backgroundColor: raised }]}>
-        <VocabularySentenceText text={sentence} terms={terms} />
-      </Text>
-      {(!!translation || (!word && lookupPending)) && <>
-        <Text style={[styles.contextTitle, { color: secondary }]}>{t('整句翻译', 'Sentence translation')}</Text>
-        <Text testID="offline-sentence-translation" style={[styles.context, { color: translation ? ink : secondary, backgroundColor: raised }]}>
+      <View style={[styles.section, !!word && [styles.contextDivider, { borderColor: p.border }]]}>
+        <Text accessibilityRole="header" style={sectionTitle}>{t('原文上下文', 'Original context')}</Text>
+        <Text testID="offline-word-context" style={styles.context}>
+          <VocabularySentenceText text={sentence.replace(/\u2028/g, ' ')} terms={terms} />
+        </Text>
+      </View>
+      {(!!translation || (!word && lookupPending)) && <View style={styles.section}>
+        <Text accessibilityRole="header" style={sectionTitle}>{t('整句翻译', 'Sentence translation')}</Text>
+        <Text testID="offline-sentence-translation" style={[styles.context, !translation && { color: p.secondary }]}>
           {translation || loading}
         </Text>
-      </>}
-      {!!savedContexts.length && <>
-        <Text style={[styles.contextTitle, { color: secondary }]}>{t('已收藏的例句', 'Saved examples')}</Text>
-        {savedContexts.map((entry) => <Text key={entry.id} style={[styles.context, { color: ink, backgroundColor: raised }]}>
-          <VocabularySentenceText text={entry.text} terms={entry.terms} />
+      </View>}
+      {!!savedContexts.length && <View style={styles.section}>
+        <Text accessibilityRole="header" style={sectionTitle}>{t('已收藏的例句', 'Saved examples')}</Text>
+        {savedContexts.map((entry) => <Text key={entry.id} style={[styles.context, { color: p.secondary }]}>
+          <VocabularySentenceText text={entry.text.replace(/\u2028/g, ' ')} terms={entry.terms} />
         </Text>)}
-      </>}
+      </View>}
     </ScrollView>
-    <View style={[styles.footer, { borderColor: separator }]}>
-      {failed && <Text accessibilityRole="alert" style={{ color: ink }}>
+    <View style={[styles.footer, styles.gutter, { borderColor: p.border }]}>
+      {failed && <Text accessibilityRole="alert" style={{ color: p.danger }}>
         {collected ? t('无法移除收藏，请重试', 'Couldn’t remove this entry. Try again.')
           : t('无法添加到生词本，请重试', 'Couldn’t add to Vocabulary. Try again.')}
       </Text>}
-      <Pressable testID={collected ? 'offline-word-remove' : 'offline-word-add'} accessibilityRole="button" onPress={onToggleCollection}
-        style={({ pressed }) => [styles.action, { backgroundColor: raised }, pressed && styles.pressed]}>
-        <Text style={[styles.actionLabel, { color: ink }]}>{collectionAction}</Text>
-      </Pressable>
+      {glass && SystemGlassAction
+        ? <SystemGlassAction title={collectionAction} dark={p.dark} ink={p.foreground} buttonLabel={collectionAction} alignLeading
+          buttonTestID={collectionTestID} onPress={onToggleCollection} style={styles.nativeAction} />
+        : <Pressable testID={collectionTestID} accessibilityRole="button" onPress={onToggleCollection}
+          style={({ pressed }) => [styles.action, { backgroundColor: p.raised }, pressed && styles.pressed]}>
+          <Text style={styles.actionLabel}>{collectionAction}</Text>
+        </Pressable>}
     </View>
   </SafeAreaView>
 }
 
 const styles = StyleSheet.create({
   sheet: { flex: 1, width: '100%', maxWidth: 580, alignSelf: 'center' },
-  toolbar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingVertical: 12 },
-  toolbarTitle: { fontSize: 15, fontWeight: '600' },
-  close: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  gutter: { paddingHorizontal: 24 },
+  toolbar: { flexDirection: 'row', alignItems: 'center', paddingTop: 13, paddingBottom: 3, gap: 10 },
+  close: { width: 44, height: 44, borderRadius: 22, flexShrink: 0, alignItems: 'center', justifyContent: 'center' },
   content: { flex: 1 },
-  details: { gap: 12, paddingHorizontal: 24, paddingTop: 7, paddingBottom: 24 },
-  word: { fontSize: 34, fontWeight: '700' },
-  definition: { fontSize: 18, lineHeight: 28 },
-  contextTitle: { fontSize: 13, fontWeight: '600' },
-  context: { fontSize: 16, lineHeight: 25, padding: 12, borderRadius: 12 },
+  details: { gap: 12, paddingTop: 3, paddingBottom: 14 },
+  section: { gap: 5 },
+  word: { flex: 1, minWidth: 0, fontSize: 26, fontWeight: '700' },
+  passageTitle: { flex: 1, minWidth: 0, fontSize: 21, fontWeight: '600' },
+  definition: { fontSize: 15, lineHeight: 22 },
+  contextDivider: { paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
+  contextTitle: { fontSize: 12, fontWeight: '600' },
+  context: { fontSize: 15, lineHeight: 21 },
   translationTask: { position: 'absolute', width: 1, height: 1 },
-  footer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 24, paddingVertical: 14, gap: 8 },
-  action: { minHeight: 48, paddingHorizontal: 16, paddingVertical: 12,
-    alignItems: 'center', justifyContent: 'center', borderRadius: 14 },
-  actionLabel: { fontSize: 16, fontWeight: '600', textAlign: 'center' },
+  footer: { borderTopWidth: StyleSheet.hairlineWidth, paddingVertical: 7, gap: 8 },
+  nativeAction: { height: 48 },
+  action: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 9, justifyContent: 'center', borderRadius: 22 },
+  actionLabel: { fontSize: 14, fontWeight: '600' },
   pressed: { opacity: 0.66 },
 })

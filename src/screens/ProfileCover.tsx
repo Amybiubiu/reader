@@ -6,6 +6,7 @@ import { Platform, StyleSheet, View, useWindowDimensions, type ViewProps } from 
 import { Text, avatarColor } from '../components/ui'
 import { webUrl } from '../lib/api'
 import type { Palette } from '../lib/state'
+import { siteBackdropUri, type SiteBackdropColors } from './site-backdrop'
 import { siteLogoColors, siteSampleSize, type SiteLogoColors } from './site-logo-color'
 
 const materialModule = Platform.OS === 'ios'
@@ -26,16 +27,17 @@ type RGB = [number, number, number]
 type Accent = {
   primary: string; secondary: string; base: string; primarySoft: string; secondarySoft: string
   surface: RGB; hero: RGB; coverStatusBarStyle: 'light' | 'dark'
+  flatLight?: boolean
   blurhash?: string
 }
 type ProfileArtwork = { avatar?: string; cover?: string; localAvatar?: boolean; localCover?: boolean }
 type AtmosphereColors = { join: string; middle: string; blurhash?: string }
-type SiteAtmosphereColors = { primary: string; secondary: string; wash: string }
 type GradientStop = { location: number; color: string }
 export type ProfilePalette = Palette & {
   coverStatusBarStyle: 'light' | 'dark'
+  hasCoverArtwork?: boolean
   atmosphere?: AtmosphereColors
-  siteAtmosphere?: SiteAtmosphereColors
+  siteAtmosphere?: SiteBackdropColors
 }
 // These fallback colors and mixing strengths are shared with the original profile artwork.
 const fallback: Accent = {
@@ -144,6 +146,7 @@ function samplePalette(hash: string) {
   const dominant = dominantColor(samples)
   const coverTop = average(samples.slice(0, 16))
   const coverStatusBarStyle = luminance(coverTop) > 0.20 ? 'dark' : 'light'
+  const flatLight = samples.every((color) => Math.min(...color) >= 235 && Math.max(...color) - Math.min(...color) <= 12)
   const hex = (value: number) => Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0')
   const tone = (color: RGB, factor: number) => '#' + color.map((channel, index) => hex(channel * factor + 8 + 2 * index)).join('')
   const soft = (color: RGB, factor: number, alpha: number) => '#' + color.map((channel) => hex(channel * factor)).join('') + hex(255 * alpha)
@@ -153,7 +156,7 @@ function samplePalette(hash: string) {
     primarySoft: soft(primary, 0.82, 0.28), secondarySoft: soft(secondary, 0.72, 0.24),
     surface: mix(average(lowerArtwork), dominant, 0.72),
     hero: mix(dominantColor(lowerArtwork), dominant, 0.65),
-    coverStatusBarStyle,
+    coverStatusBarStyle, flatLight,
   } satisfies Accent
 }
 
@@ -249,7 +252,9 @@ function useSiteColor(source: string | undefined) {
     void request.then((color) => { if (active) setResolved({ source, color }) })
     return () => { active = false }
   }, [source])
-  return source ? siteColors.get(source) ?? (resolved?.source === source ? resolved.color : undefined) : undefined
+  if (!source) return undefined
+  const cached = siteColors.get(source)
+  return cached !== undefined ? cached : resolved?.source === source ? resolved.color : undefined
 }
 
 function artworkUri(value?: string, local?: boolean) {
@@ -301,26 +306,38 @@ function sitePalette(base: Palette, colors: SiteLogoColors | null | undefined): 
     const lightness = Math.round((Math.max(...color) + Math.min(...color)) / 2)
     return mix([lightness, lightness, lightness], color, amount)
   }
-  const pigment = soften(colors.primary, 0.74)
-  const background = base.grouped ? surface : mix(surface, pigment, base.dark ? 0.23 : 0.12)
+  const paper = base.grouped !== undefined
+  const pigment = mix(soften(colors.primary, 0.84), [72, 70, 75], base.dark ? 0.03 : 0.08)
+  const support = soften(colors.secondary ?? colors.primary, colors.secondary ? 0.72 : 0.42)
   const foregroundLightness = luminance(foreground)
-  const washToward = (tint: RGB, amount: number) => legibleMix(background, tint, amount, (color) =>
+  const baseTint = legibleMix(surface, pigment, base.dark ? 0.32 : paper ? 0.15 : 0.29, (color) =>
+    contrast(foregroundLightness, luminance(color)) >= 9)
+  const washToward = (tint: RGB, amount: number) => legibleMix(baseTint, tint, amount, (color) =>
     contrast(foregroundLightness, luminance(color)) >= 8)
-  const support = colors.secondary ? soften(colors.secondary, 0.58) : soften(colors.primary, 0.42)
-  const primary = washToward(pigment, base.dark ? 0.47 : 0.38)
-  const secondary = washToward(support, base.dark ? 0.38 : 0.29)
-  const wash = washToward(pigment, base.dark ? 0.22 : 0.18)
+  const liftDark = (color: RGB) => base.dark ? legibleMix(color, foreground, 0.065, (lifted) =>
+    contrast(foregroundLightness, luminance(lifted)) >= 7) : color
+  const background = liftDark(baseTint)
+  const primary = liftDark(washToward(pigment, (base.dark ? 0.42 : paper ? 0.25 : 0.35) + colors.layout.primary.share * 0.12))
+  const secondaryStrength = (base.dark ? 0.36 : paper ? 0.22 : 0.30)
+    + (colors.layout.secondary ? 0.13 + colors.layout.secondary.share * 0.20 : 0.05)
+  const secondary = liftDark(washToward(support, secondaryStrength))
+  const wash = liftDark(washToward(mix(pigment, support, 0.36), base.dark ? 0.25 : paper ? 0.17 : 0.23))
   const raised = mix(background, foreground, base.dark ? 0.065 : 0.042)
-  const surfaces = [background, primary, secondary, wash, mix(primary, secondary, 0.5), raised].map(luminance)
+  // The channel bound also covers colors between stops and where two fields overlap.
+  const surfaces = [background, primary, secondary, wash, raised]
+  const bound = [0, 1, 2].map((channel) => (base.dark ? Math.max : Math.min)(
+    ...surfaces.map((color) => color[channel]),
+  )) as RGB
+  const surfaceLightness = [...surfaces, bound].map(luminance)
   const ink = (target: RGB) => toHex(legibleMix(foreground, target, 1, (value) => {
     const lightness = luminance(value)
-    return surfaces.every((sample) => contrast(lightness, sample) >= 4.55)
+    return surfaceLightness.every((sample) => contrast(lightness, sample) >= 4.55)
   }))
 
   return {
     ...base,
     coverStatusBarStyle,
-    siteAtmosphere: { primary: toHex(primary), secondary: toHex(secondary), wash: toHex(wash) },
+    siteAtmosphere: { background, primary, secondary, wash, layout: colors.layout },
     background: toHex(background),
     raised: toHex(raised),
     border: toHex(mix(background, foreground, base.dark ? 0.13 : 0.09)),
@@ -332,17 +349,31 @@ function sitePalette(base: Palette, colors: SiteLogoColors | null | undefined): 
   }
 }
 
-export function useProfilePalette(base: Palette, { cover, avatar, localCover, localAvatar, site }: ProfileArtwork & { site?: boolean }): ProfilePalette {
+function siteFallbackColors(siteId: number): SiteLogoColors {
+  const seed = Math.imul(siteId, 0x9e3779b1) >>> 0
+  return {
+    primary: mix(toRGB(avatarColor(siteId)), [117, 115, 114], 0.38),
+    layout: { seed, primary: { x: 0.5, y: 0.5, spreadX: 0.30, spreadY: 0.21, angle: seed / 0x100000000 * Math.PI, share: 1 } },
+  }
+}
+
+export function useProfilePalette(base: Palette, { cover, avatar, localCover, localAvatar, site, siteId }: ProfileArtwork & {
+  site?: boolean; siteId?: number
+}): ProfilePalette {
   const coverUri = useOfflineImage(site ? null : artworkUri(cover, localCover))
   const avatarUri = useOfflineImage(artworkUri(avatar, localAvatar))
   const brand = useSiteColor(site ? avatarUri : undefined)
   const coverAccent = useAccent(coverUri ?? null)
-  const avatarAccent = useAccent(!site && (!coverUri || coverAccent === null) ? avatarUri ?? null : null)
-  const accent = coverAccent ?? avatarAccent
-  const coverStatusBarStyle = coverAccent?.coverStatusBarStyle ?? 'light'
+  const unclassifiedCover = !!coverUri && (Platform.OS === 'web' || coverAccent === null)
   return useMemo(() => {
-    if (site) return sitePalette(base, brand)
-    if (!accent) return { ...base, coverStatusBarStyle }
+    if (site) {
+      const hasNoSample = !avatarUri || brand === null
+      return sitePalette(base, brand ?? (hasNoSample && siteId != null ? siteFallbackColors(siteId) : undefined))
+    }
+    if (!coverAccent || coverAccent.flatLight) return {
+      ...base, hasCoverArtwork: unclassifiedCover, coverStatusBarStyle: base.dark ? 'light' : 'dark',
+    }
+    const accent = coverAccent
     const foreground = toRGB(base.foreground)
     const baseSurface = toRGB(base.background)
     const background = base.grouped ? baseSurface : mix(baseSurface, accent.surface, base.dark ? 0.22 : 0.17)
@@ -362,7 +393,8 @@ export function useProfilePalette(base: Palette, { cover, avatar, localCover, lo
     }))
     return {
       ...base,
-      coverStatusBarStyle,
+      hasCoverArtwork: true,
+      coverStatusBarStyle: accent.coverStatusBarStyle,
       atmosphere: { join: toHex(join), middle: toHex(middle), blurhash: accent.blurhash },
       background: toHex(background),
       raised: toHex(raised),
@@ -373,7 +405,7 @@ export function useProfilePalette(base: Palette, { cover, avatar, localCover, lo
       green: readableInk(base.green),
       danger: readableInk(base.danger),
     }
-  }, [accent, base, brand, coverStatusBarStyle, site])
+  }, [avatarUri, base, brand, coverAccent, site, siteId, unclassifiedCover])
 }
 
 function svgDataUri(svg: string) {
@@ -441,26 +473,8 @@ export const ProfileAtmosphere = memo(function ProfileAtmosphere({ palette, thro
 })
 
 export const SiteProfileAtmosphere = memo(function SiteProfileAtmosphere({ palette }: { palette: ProfilePalette }) {
-  const { siteAtmosphere, background } = palette
-  const source = useMemo(() => {
-    if (!siteAtmosphere) return
-    // Let the color recede in one area and reappear lower down, leading into the subscriber row.
-    const fields = [
-      { color: siteAtmosphere.wash, transform: 'translate(37 69) rotate(-17) scale(58 21)' },
-      { color: siteAtmosphere.primary, transform: 'translate(5 26) rotate(-26) scale(79 48)' },
-      { color: siteAtmosphere.secondary, transform: 'translate(96 49) rotate(23) scale(69 37)' },
-    ]
-    const stops = [[0, 0.98], [0.18, 0.95], [0.46, 0.72], [0.70, 0.35], [0.89, 0.08], [1, 0]]
-    const gradients = fields.map(({ color, transform }, index) =>
-      `<radialGradient id="site${index}" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="${transform}">
-        ${stops.map(([offset, opacity]) => `<stop offset="${offset}" stop-color="${color}" stop-opacity="${opacity}"/>`).join('')}
-      </radialGradient>`)
-    const layers = fields.map((_, index) => `<rect width="100" height="100" fill="url(#site${index})"/>`)
-    // All fields fall to zero before the lower edge. The final pixels exactly match the list surface.
-    return { uri: svgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" width="420" height="360"
-      viewBox="0 0 100 100" preserveAspectRatio="none"><defs>${gradients.join('')}</defs>
-      <rect width="100" height="100" fill="${background}"/>${layers.join('')}</svg>`) }
-  }, [background, siteAtmosphere])
+  const { siteAtmosphere } = palette
+  const source = useMemo(() => siteAtmosphere ? { uri: siteBackdropUri(siteAtmosphere) } : undefined, [siteAtmosphere])
   return source ? <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
     <Image accessible={false} source={source} style={StyleSheet.absoluteFill} contentFit="fill" cachePolicy="memory" />
   </View> : null
@@ -532,7 +546,7 @@ export const ProfileCover = memo(function ProfileCover({
   const ratio = custom && coverRatio ? coverRatio : picture?.uri === image ? picture?.ratio : undefined
   const imageHeight = ratio ? Math.max(height, width * ratio) : height
   const cropTop = Math.min(imageHeight * 0.2, imageHeight - height)
-  const background = image ? accent.base : avatarColor(userId)
+  const background = image ? accent.base : surfaceColor ?? avatarColor(userId)
 
   return <View style={[styles.cover, { height, backgroundColor: background }]}>
     {image && <Image accessible={false} source={baseGradient} style={StyleSheet.absoluteFill} contentFit="fill" />}
@@ -553,7 +567,7 @@ export const ProfileCover = memo(function ProfileCover({
     </View>}
     {image && !custom && CoverMaterial && <CoverMaterial style={StyleSheet.absoluteFill} />}
     {!image && showInitial && <Text style={styles.initial}>{Array.from(name?.trim() || '?')[0]}</Text>}
-    <Image accessible={false} source={overlayGradient} style={StyleSheet.absoluteFill} contentFit="fill" />
+    {(image || !surfaceColor) && <Image accessible={false} source={overlayGradient} style={StyleSheet.absoluteFill} contentFit="fill" />}
     {blend && <ProfileGradient stops={blend} />}
   </View>
 })
