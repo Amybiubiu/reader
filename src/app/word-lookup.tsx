@@ -8,15 +8,14 @@ export default function WordLookup() {
   useEffect(() => () => setRequest((current) => current === request ? undefined : current), [request, setRequest])
   if (!request) return <Redirect href="/" />
 
-  function confirm(action: () => void) {
+  function remove() {
     try {
-      action()
+      request?.onRemove()
       router.back()
     } catch {
       setFailed(true)
     }
   }
 
-  return <ArticleVocabularyDialog {...request} failed={failed} onClose={router.back}
-    onSave={(meaning) => confirm(() => request.onSave(meaning))} onRemove={() => confirm(request.onRemove)} />
+  return <ArticleVocabularyDialog {...request} failed={failed} onClose={router.back} onRemove={remove} />
 }

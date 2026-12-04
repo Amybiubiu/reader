@@ -254,12 +254,31 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
         sentences.reduce((changes, { id, articleId, text, character, offsetY, edition, term }) => {
           const previous = db.getFirstSync<{ terms: string }>('SELECT terms FROM reading_vocabulary_sentences WHERE id = ?', id)
           const terms: VocabularyTerm[] = previous ? JSON.parse(previous.terms) : []
-          if (term && !terms.some((entry) => entry.start === term.start && entry.text === term.text)) terms.push(term)
+          if (previous && !terms.length && term && term.kind !== 'passage') {
+            terms.push({ text, start: 0, meaning: '', kind: 'passage' })
+          }
+          if (term && !terms.some((entry) => entry.kind === term.kind && entry.start === term.start && entry.text === term.text)) {
+            terms.push(term)
+          }
           return changes + db.runSync(`
             INSERT INTO reading_vocabulary_sentences (id, user_id, article_id, edition, sentence, character, offset_y, terms, collected_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET terms = excluded.terms WHERE terms <> excluded.terms
           `, id, localReader, articleId, edition, text, character, offsetY ?? null, JSON.stringify(terms), now).changes
+        }, 0))
+    },
+    deleteVocabularyTerms(operationId, selections) {
+      recordWordOperation(operationId, 'vocabulary_terms_deleted', null, Date.now(), { selections }, () =>
+        selections.reduce((changes, { id, term }) => {
+          const previous = db.getFirstSync<{ terms: string }>(
+            'SELECT terms FROM reading_vocabulary_sentences WHERE user_id = ? AND id = ?', localReader, id)
+          if (!previous) return changes
+          const terms = JSON.parse(previous.terms) as VocabularyTerm[]
+          const kept = terms.filter((entry) => entry.kind !== term.kind || entry.start !== term.start || entry.text !== term.text)
+          if (terms.length === kept.length) return changes
+          return changes + (kept.length
+            ? db.runSync('UPDATE reading_vocabulary_sentences SET terms = ? WHERE user_id = ? AND id = ?', JSON.stringify(kept), localReader, id)
+            : db.runSync('DELETE FROM reading_vocabulary_sentences WHERE user_id = ? AND id = ?', localReader, id)).changes
         }, 0))
     },
     deleteVocabularySentences(operationId, ids) {

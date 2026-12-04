@@ -46,7 +46,7 @@ export type VocabularyWord = NewVocabularyWord & {
   collectedAt: number
 }
 
-export type VocabularyTerm = { text: string; start: number; meaning: string }
+export type VocabularyTerm = { text: string; start: number; meaning: string; kind?: 'passage' }
 export type NewVocabularySentence = {
   id: string
   articleId: string
@@ -73,6 +73,7 @@ export type ReadingStore = {
   listWords(): VocabularyWord[]
   listVocabularySentences(): VocabularySentence[]
   saveVocabularySentences(operationId: string, sentences: readonly NewVocabularySentence[]): void
+  deleteVocabularyTerms(operationId: string, selections: readonly { id: string; term: VocabularyTerm }[]): void
   deleteVocabularySentences(operationId: string, ids: readonly string[]): void
   saveWord(operationId: string, word: NewVocabularyWord): void
   deleteWord(operationId: string, normalizedWord: string): void

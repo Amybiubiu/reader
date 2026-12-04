@@ -3,7 +3,7 @@ import { Text } from './ui'
 
 export function VocabularySentenceText({ text, terms }: { text: string; terms: readonly VocabularyTerm[] }) {
   let cursor = 0
-  const parts = [...terms].sort((a, b) => a.start - b.start).flatMap((term) => {
+  const parts = terms.filter((term) => term.kind !== 'passage').sort((a, b) => a.start - b.start).flatMap((term) => {
     const end = term.start + term.text.length
     if (term.start < cursor || text.slice(term.start, end) !== term.text) return []
     const leading = text.slice(cursor, term.start)

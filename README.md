@@ -29,7 +29,7 @@ npm run android   # Android 模拟器或已连接的设备
 
 [种子数据](src/learning/offline-seed-data.json)来自 2026 年 12 月 4 日的「今天」接口，共五篇英文文章，正文按相同的 `articleId` 从详情接口取得。首次打开 `reed-learning.db` 时，迁移会把列表和详情写入 `bundled` 缓存。全程自动导入，无需单独启动 Mock 服务或运行 SQL。
 
-用已打包 JS 的构建验证冷启动断网场景，例如用 `npm run ios -- --configuration Release` 在模拟器构建。全新安装后断网，依次打开「今天」、进入种子文章、长按单词查看释义并收藏、滚动阅读，再强制结束 App 并重新打开。检查最近位置、底栏进度和「我的」第一个 Tab「生词本」，再从生词本跳回原文。恢复联网后下拉「今天」，可验证列表更新和详情缓存。
+用已打包 JS 的构建验证冷启动断网场景，例如用 `npm run ios -- --configuration Release` 在模拟器构建。全新安装后断网，依次打开「今天」、进入种子文章、长按单词，点「添加到生词本」立即收藏并查看释义、滚动阅读，再强制结束 App 并重新打开。检查最近位置、详情页阅读进度和「个人主页」里的独立生词本入口，再从生词本跳回原文。恢复联网后下拉「今天」，可验证列表更新和详情缓存。
 
 ### 检查与 CI
 
@@ -46,7 +46,7 @@ npm run typecheck
 | --- | --- |
 | 首页「今天」 | [首页路由](src/app/%28tabs%29/index.tsx)使用 [useFeed](src/lib/feed.ts) 管理分页、刷新、错误和列表快照。 |
 | 文章详情 | [原详情页](src/app/post/%5Bid%5D.tsx)通过 [usePostDetail](src/learning/usePostDetail.ts)加载正文，[usePostReadingData](src/learning/usePostReading.ts)读取进度与相邻文章，[useReadingCheckpoint](src/learning/useReadingCheckpoint.ts)记录最近位置与前台阅读时长。底栏支持淡入淡出切换上下篇，点进度条可查看累计阅读时长。 |
-| 「我的」生词本 | [个人主页](src/app/my.tsx)首个 Tab 读取同一 SQLite 词库。收藏词会在正文高亮，可在查词弹窗或生词本取消收藏，也可从生词本跳回出处。 |
+| 生词本 | 从[个人主页](src/app/my.tsx)的独立入口读取 SQLite 收藏。选中文本后点「添加到生词本」即可保存并标记。单词可立即查看本地词义，句子在 iOS 已安装所需语言包且译文及时返回时展示翻译。支持移除收藏和跳回出处。 |
 
 语言、会话、阅读外观和配色由[根布局](src/app/_layout.tsx)的 React Context 管理，页面内的数据由各自的 Hook 管理。
 

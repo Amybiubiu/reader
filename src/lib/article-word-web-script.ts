@@ -9,25 +9,38 @@ export const articleWordWebScript = String.raw`
     mark.replaceWith(...mark.childNodes);
     parent?.normalize();
   };
+  const excerptSpans = (text, excerpts) => {
+    const spans = [];
+    for (const excerpt of excerpts) {
+      for (let from = 0, index; (index = text.indexOf(excerpt, from)) !== -1; from = index + excerpt.length) {
+        if (!spans.some(([start, end]) => index < end && index + excerpt.length > start)) {
+          spans.push([index, index + excerpt.length]);
+        }
+      }
+    }
+    return spans;
+  };
   window.setReaderSavedWords = (words) => {
     for (const mark of savedMarks) unwrap(mark);
     savedMarks = [];
-    const saved = new Set(words);
+    const saved = new Set(words.filter(Boolean));
     if (saved.size) {
       const ranges = [];
-      const excerpts = words.filter((word) => !wordPattern.test(word)).sort((a, b) => b.length - a.length);
+      const excerpts = [...saved].filter((word) => !wordPattern.test(word)).sort((a, b) => b.length - a.length);
+      const raw = excerpts.length ? main.textContent : '';
+      const normalizedArticle = raw.toLowerCase().replace(/’/g, "'");
+      const articleSpans = normalizedArticle.length === raw.length ? excerptSpans(normalizedArticle, excerpts) : undefined;
       const nodes = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+      let offset = 0;
       for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
-        const spans = [];
+        const nodeStart = offset;
+        offset += node.length;
         const normalized = node.data.toLowerCase().replace(/’/g, "'");
         if (normalized.length !== node.length) continue;
-        for (const excerpt of excerpts) {
-          for (let from = 0, index; (index = normalized.indexOf(excerpt, from)) !== -1; from = index + excerpt.length) {
-            if (!spans.some(([start, end]) => index < end && index + excerpt.length > start)) {
-              spans.push([index, index + excerpt.length]);
-            }
-          }
-        }
+        const spans = articleSpans ? articleSpans
+          .filter(([start, end]) => start < offset && end > nodeStart)
+          .map(([start, end]) => [Math.max(0, start - nodeStart), Math.min(node.length, end - nodeStart)])
+          : excerptSpans(normalized, excerpts);
         for (const match of node.data.matchAll(wordTokens)) {
           const end = match.index + match[0].length;
           if (saved.has(normalizeWord(match[0])) && !spans.some(([start, stop]) => match.index < stop && end > start)) {

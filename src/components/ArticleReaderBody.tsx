@@ -89,7 +89,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   const viewImage = t('查看图片', 'View image')
   const lookupEnabled = !!onVocabularyAction
   const systemVocabularyMenu = lookupEnabled && supportsArticleWebSelectionMenu
-  const vocabularyActionTitle = t('查询与收藏', 'Look Up & Save')
+  const vocabularyActionTitle = t('添加到生词本', 'Add to Vocabulary')
   const webview = useRef<WebView>(null)
   const nativeText = !richHtml && canRenderNativeArticleText(readerFontStyle, lookupEnabled || !!wordAnchor) ? text : undefined
   const containsHan = useMemo(() => /\p{Script=Han}/u.test(text ?? richHtml ?? ''), [richHtml, text])

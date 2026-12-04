@@ -83,7 +83,7 @@ function ProfileVocabularyEmpty() {
   const { t } = useI18n()
   return <View style={styles.empty}>
     <AccountEmpty variant="plain" style={styles.emptyText}>
-      {t('在文章里选中单词或句子，再通过「查询与收藏」保存。', 'Select a word or a sentence, then choose Look Up & Save.')}
+      {t('在文章里选中单词或句子，再点「添加到生词本」。', 'Select a word or sentence, then choose Add to Vocabulary.')}
     </AccountEmpty>
     <Button secondary label={t('去阅读', 'Browse articles')}
       onPress={() => router.navigate({ pathname: '/', params: { homeTab: 'today' } })} />

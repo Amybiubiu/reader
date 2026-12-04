@@ -36,9 +36,21 @@ const readerModule = Platform.OS === 'ios'
     supportsVocabularySelection?: boolean
     supportsArticleWebSelectionMenu?: boolean
     supportsSentenceTranslation?: boolean
+    isVocabularyWord?: (text: string) => boolean
   }>('ReedReaderText') : null
 const NativeView = readerModule?.available === true ? requireNativeViewManager<NativeViewProps>('ReedReaderText') : null
 export const supportsArticleWebSelectionMenu = readerModule?.supportsArticleWebSelectionMenu === true
+
+export function isSingleVocabularyWord(text: string) {
+  if (!/\p{Script=Han}/u.test(text)) return true
+  const nativeResult = readerModule?.isVocabularyWord?.(text)
+  if (nativeResult !== undefined) return nativeResult
+  if (typeof Intl.Segmenter === 'function') {
+    const segments = new Intl.Segmenter('zh', { granularity: 'word' }).segment(text)
+    return Array.from(segments).filter(({ isWordLike }) => isWordLike).length === 1
+  }
+  return Array.from(text).length <= 4
+}
 
 interface SentenceTranslationProps extends ViewProps {
   request: { text: string }

@@ -19,10 +19,11 @@ import { ArticlePhotoViewer, type ArticlePhotoSelection } from '../../components
 import { ArticleReaderBody, type WebVocabularySelection } from '../../components/ArticleReaderBody'
 import { ArticleReadingCelebration } from '../../components/ArticleReadingCelebration'
 import { ArticleReadingProgress } from '../../components/ArticleReadingProgress'
-import { useVocabularySheet } from '../../components/ArticleVocabularyDialog'
+import { useVocabularySheet, VocabularyTranslationAttempt, type ArticleVocabularyRequest } from '../../components/ArticleVocabularyDialog'
 import { BackButton, backButtonInset, backButtonSize } from '../../components/BackButton'
 import { GlassControlSurface, GlassEdgeBlur, SystemHomeScrollEdge, hasGlassEdgeBlur, hasSoftScrollEdgeStyle } from '../../components/GlassControl'
-import { NativeCommentKeyboardDock, canRenderNativeArticleText } from '../../components/NativeArticleText'
+import { NativeCommentKeyboardDock, NativeSentenceTranslation, canRenderNativeArticleText,
+  isSingleVocabularyWord } from '../../components/NativeArticleText'
 import { NativeMenuButton, hasNativeMenu } from '../../components/NativeMenuButton'
 import { ImmersiveBrowserMenu, OriginalArticleBrowser, type BrowserMenuControls } from '../../components/OriginalArticleBrowser'
 import { ReedGlyph } from '../../components/ReedGlyph'
@@ -31,7 +32,7 @@ import { articles } from '../../learning/articles'
 import { chineseDefinitionForWord, isVocabularySelection, normalizeVocabularyWord, postReadingId, type PostFeed, type PostWordHit } from '../../learning/post-reading'
 import { readingWordCount } from '../../learning/reading-goal'
 import type { VocabularySentence } from '../../learning/reading-types'
-import { vocabularyContexts, vocabularySentenceId, vocabularyTerm } from '../../learning/vocabulary-context'
+import { vocabularyContexts, vocabularyPassage, vocabularySentenceId, vocabularyTerm } from '../../learning/vocabulary-context'
 import { usePostDetail } from '../../learning/usePostDetail'
 import { postReadingPosition, readingScrollOffset, resumePostReading, usePostReadingData } from '../../learning/usePostReading'
 import { useReadingCheckpoint } from '../../learning/useReadingCheckpoint'
@@ -207,6 +208,9 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const [webSelection, setWebSelection] = useState<WebVocabularySelection>()
   const [vocabulary, setVocabulary] = useState<VocabularySentence[]>([])
   const [, setVocabularySheet] = useVocabularySheet()
+  const [vocabularyTranslation, setVocabularyTranslation] = useState<{
+    id: string; articleId: string; text: string; request: ArticleVocabularyRequest
+  }>()
   const verifyBookmark = useRef(false)
   const verifyEdit = useRef(false)
   const numericId = Number(id)
@@ -340,8 +344,13 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       try { setVocabulary(store.listVocabularySentences()) } catch {}
     }
   }, [store]))
-  const savedWords = useMemo(() => vocabulary.flatMap(({ terms }) => terms.map(({ text }) => normalizeVocabularyWord(text))), [vocabulary])
   const readingId = postReadingId(numericId)
+  const vocabularyEdition: VocabularySentence['edition'] = showingTranslation ? 'translated' : 'original'
+  const savedWords = useMemo(() => vocabulary.flatMap(({ terms, articleId, edition, text }) => {
+    const atSource = articleId === readingId && edition === vocabularyEdition
+    if (!terms.length && atSource) return [normalizeVocabularyWord(text)]
+    return terms.flatMap((term) => term.kind !== 'passage' || atSource ? [normalizeVocabularyWord(term.text)] : [])
+  }), [readingId, vocabulary, vocabularyEdition])
   const savedEdition = reading.data?.progress?.location.layoutKey.match(/^post:(original|translated):/)?.[1]
   const resumeEdition = !word && hasSourceBody && (savedEdition === 'original'
     || (savedEdition === 'translated' && canTranslate && hasCompleteTranslation)) ? savedEdition : undefined
@@ -361,6 +370,9 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     }
   }, [preparedTranslation, resolved, store, viewerId])
   const canRead = !browserVisible && !composer && !gallery && focused
+  useEffect(() => {
+    if (!canRead || showingSummary) setVocabularyTranslation(undefined)
+  }, [canRead, showingSummary])
   const wordCount = useMemo(() => readingWordCount(originalText, originalBody.html), [originalText, originalBody.html])
   const checkpoint = useReadingCheckpoint(readingId, store, reading.data?.progress ?? null, canRead, showingSummary ? undefined : wordCount)
   const { record, flush, dismissCompletion } = checkpoint
@@ -901,57 +913,66 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     router.push({ pathname: '/reader-appearance', params: theme?.fontFamily === 'serif' ? { authoredFont: 'serif' } : {} })
   }
 
-  function showVocabulary(hit: PostWordHit) {
-    if (!store || !focused || browserVisible || composer || gallery || showingSummary || !isVocabularySelection(hit.word)) return
+  function openVocabularySheet(request: ArticleVocabularyRequest) {
+    setVocabularySheet(request)
+    router.push('/word-lookup')
+  }
+
+  function addToVocabulary(hit: PostWordHit) {
+    if (!store || !canRead || showingSummary || !isVocabularySelection(hit.word)) return
     const contexts = vocabularyContexts(hit)
     if (!contexts.length) return
-    const edition = showingTranslation ? 'translated' : 'original'
-    const entries = contexts.map((context) => ({
-      ...context, id: vocabularySentenceId(readingId, edition, context), term: vocabularyTerm(hit, context),
-    }))
-    const term = entries[0].term
-    const existing = vocabulary.find(({ id }) => id === entries[0].id)
-    const existingTerm = term && existing?.terms.find(({ start, text }) => start === term.start && text === term.text)
-    const collected = entries.every((entry) => vocabulary.some(({ id, terms }) =>
-      id === entry.id && (!entry.term || terms.some(({ start, text }) => start === entry.term?.start && text === entry.term.text))))
-    const key = term && normalizeVocabularyWord(term.text)
+    setVocabularyTranslation(undefined)
     try {
-      const meaning = existingTerm?.meaning || (key ? chineseDefinitionForWord(numericId, key) : '') || ''
-      const operationId = randomUUID()
-      let displayedOffset = 0
-      const displayedTerms = entries.flatMap((entry) => {
-        const saved = vocabulary.find(({ id }) => id === entry.id)?.terms ?? []
-        const terms = entry.term && !saved.some(({ start, text }) => start === entry.term?.start && text === entry.term.text)
-          ? [...saved, { ...entry.term, meaning }] : saved
-        const display = terms.map((value) => ({ ...value, start: value.start + displayedOffset }))
-        displayedOffset += entry.text.length + 2
-        return display
+      const candidate = contexts.length === 1 ? vocabularyTerm(hit, contexts[0]) : undefined
+      const word = candidate && isSingleVocabularyWord(candidate.text) ? candidate : undefined
+      const key = word && normalizeVocabularyWord(word.text)
+      const firstId = vocabularySentenceId(readingId, vocabularyEdition, contexts[0])
+      const previous = store.listVocabularySentences()
+      const existing = previous.find(({ id }) => id === firstId)
+      const existingWord = word && existing?.terms.find((term) =>
+        term.kind !== 'passage' && term.text === word.text && term.start === word.start)
+      const meaning = existingWord?.meaning || (key ? chineseDefinitionForWord(numericId, key) : '') || ''
+      const entries = contexts.flatMap((context) => {
+        const term = word ? { ...word, meaning } : vocabularyPassage(hit, context)
+        return term ? [{ ...context, id: vocabularySentenceId(readingId, vocabularyEdition, context),
+          articleId: readingId, edition: vocabularyEdition, offsetY: hit.offsetY, term }] : []
       })
-      setVocabularySheet({
-        word: term?.text,
-        sentence: contexts.map(({ text }) => text).join('\n\n'),
-        translationSource: term ? undefined : hit.word.trim(),
-        terms: displayedTerms,
-        savedContexts: key ? vocabulary.filter(({ id, terms }) => id !== existing?.id
-          && terms.some(({ text }) => normalizeVocabularyWord(text) === key)) : [],
-        meaning, collected,
-        onSave(definition) {
-          store.saveVocabularySentences(operationId, entries.map((entry) => ({
-            ...entry, articleId: readingId, edition, offsetY: hit.offsetY,
-            term: entry.term && { ...entry.term, meaning: definition },
-          })))
-          setVocabulary(store.listVocabularySentences())
-          setNotice(t('已加入生词本', 'Saved to Vocabulary'))
-        },
+      if (!entries.length) return
+      const collected = entries.every(({ id, term }) => previous.some((entry) =>
+        entry.id === id && entry.terms.some((saved) => saved.kind === term.kind && saved.start === term.start && saved.text === term.text)))
+      if (!collected) store.saveVocabularySentences(randomUUID(), entries)
+      const updated = store.listVocabularySentences()
+      setVocabulary(updated)
+      setNotice(collected ? t('已在生词本中', 'Already in Vocabulary') : t('已加入生词本', 'Saved to Vocabulary'))
+
+      const removeOperationId = randomUUID()
+      let displayedOffset = 0
+      const request: ArticleVocabularyRequest = {
+        word: word?.text,
+        sentence: entries.map(({ text }) => text).join('\n\n'),
+        terms: entries.flatMap((entry) => {
+          const terms = updated.find(({ id }) => id === entry.id)?.terms ?? []
+          const display = terms.map((value) => ({ ...value, start: value.start + displayedOffset }))
+          displayedOffset += entry.text.length + 2
+          return display
+        }),
+        savedContexts: key ? updated.filter(({ id, terms }) => id !== firstId
+          && terms.some(({ text, kind }) => kind !== 'passage' && normalizeVocabularyWord(text) === key)) : [],
+        meaning,
         onRemove() {
-          store.deleteVocabularySentences(operationId, entries.map(({ id }) => id))
+          store.deleteVocabularyTerms(removeOperationId, entries.map(({ id, term }) => ({ id, term })))
           setVocabulary(store.listVocabularySentences())
           setNotice(t('已从生词本移除', 'Removed from Vocabulary'))
         },
-      })
-      router.push('/word-lookup')
+      }
+      if (NativeSentenceTranslation && !meaning) {
+        setVocabularyTranslation({ id: removeOperationId, articleId: id, text: hit.word.trim(), request })
+      } else if (word) {
+        openVocabularySheet(request)
+      }
     } catch {
-      setNotice(t('无法查询选中的文字，请重试', 'Couldn’t look up this selection. Try again.'))
+      setNotice(t('无法添加到生词本，请重试', 'Couldn’t add to Vocabulary. Try again.'))
     }
   }
 
@@ -1277,7 +1298,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
                 measuredBody.current = bodyKey
                 requestAnimationFrame(jump)
               }}
-              onVocabularyAction={store && !showingSummary ? showVocabulary : undefined}
+              onVocabularyAction={store && !showingSummary ? addToVocabulary : undefined}
               onWebSelectionChange={setWebSelection}
               savedWords={showingSummary ? undefined : savedWords}
               wordAnchor={wordRoute?.anchor}
@@ -1371,10 +1392,10 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
             const { hit, clear } = webSelection
             clear()
             setWebSelection(undefined)
-            showVocabulary(hit)
+            addToVocabulary(hit)
           }} style={({ pressed }) => [styles.vocabularyAction, { backgroundColor: p.raised, borderColor: p.border }, pressed && styles.fadePressed]}>
           <ReedGlyph name="bookmark" size={17} color={p.foreground} />
-          <Text style={{ color: p.foreground, fontWeight: '600' }}>{t('查询与收藏', 'Look Up & Save')}</Text>
+          <Text style={{ color: p.foreground, fontWeight: '600' }}>{t('添加到生词本', 'Add to Vocabulary')}</Text>
         </Pressable>
       </View>}
     {!!noticeText && <View pointerEvents={canChooseBookmarkFolder ? 'box-none' : 'none'}
@@ -1423,6 +1444,14 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     <AnchoredMenu anchor={commentMenu} actions={commentMenu ? commentActions(commentMenu.comment) : []}
       onClose={() => setCommentMenu(undefined)} variant="comment" />
   </>}
+  {canRead && !showingSummary && vocabularyTranslation?.articleId === id && <VocabularyTranslationAttempt
+    key={vocabularyTranslation.id} text={vocabularyTranslation.text} onFinished={(translation) => {
+      setVocabularyTranslation(undefined)
+      const request = vocabularyTranslation.request
+      if (request.word || translation) {
+        openVocabularySheet(request.word && translation ? { ...request, meaning: translation } : { ...request, translation })
+      }
+    }} />}
   {focused && checkpoint.completion && <ArticleReadingCelebration completion={checkpoint.completion}
     bottom={footerBottom + actionHeight + 12} onDone={dismissCompletion} />}
   </Page>

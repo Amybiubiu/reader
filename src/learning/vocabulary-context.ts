@@ -27,6 +27,13 @@ export function vocabularyTerm(hit: PostWordHit, sentence: VocabularyContext): O
   return { text, start }
 }
 
+export function vocabularyPassage(hit: PostWordHit, sentence: VocabularyContext): VocabularyTerm | undefined {
+  const start = Math.max(0, hit.character - sentence.character)
+  const end = hit.character - sentence.character + hit.word.length
+  const text = sentence.text.slice(start, end)
+  return text.trim() ? { text, start, kind: 'passage', meaning: '' } : undefined
+}
+
 export function vocabularySentenceId(articleId: string, edition: string, sentence: VocabularyContext) {
   return JSON.stringify([articleId, edition, sentence.character, normalizeVocabularyWord(sentence.text)])
 }

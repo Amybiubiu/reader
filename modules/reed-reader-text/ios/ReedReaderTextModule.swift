@@ -45,6 +45,12 @@ public final class ReedReaderTextModule: Module {
       return false
     }
 
+    Function("isVocabularyWord") { (text: String) -> Bool in
+      let tokenizer = NLTokenizer(unit: .word)
+      tokenizer.string = text
+      return tokenizer.tokens(for: text.startIndex..<text.endIndex).count == 1
+    }
+
     AsyncFunction("preparePullRefreshFeedback") { [weak self] () -> Void in
       self?.pullRefreshImpact.prepare()
     }.runOnQueue(.main)
@@ -499,7 +505,21 @@ private struct ReedSentenceTranslationTask: View {
   var body: some View {
     let language = NLLanguageRecognizer.dominantLanguage(for: text)
     let isChinese = language == .simplifiedChinese || language == .traditionalChinese
-    Color.clear.translationTask(target: Locale.Language(identifier: isChinese ? "en" : "zh-Hans")) { session in
+    let target = Locale.Language(identifier: isChinese ? "en" : "zh-Hans")
+    let source = language.map { Locale.Language(identifier: $0.rawValue) }
+    Color.clear.translationTask(source: source, target: target) { session in
+      let availability = LanguageAvailability()
+      let status: LanguageAvailability.Status?
+      if let source {
+        status = await availability.status(from: source, to: target)
+      } else {
+        status = try? await availability.status(for: text, to: target)
+      }
+      guard !Task.isCancelled else { return }
+      guard status == .installed else {
+        onResult(nil)
+        return
+      }
       let response = try? await session.translate(text)
       guard !Task.isCancelled else { return }
       onResult(response?.targetText)
