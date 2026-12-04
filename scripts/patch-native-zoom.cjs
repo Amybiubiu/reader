@@ -150,8 +150,14 @@ if (previousLanding.includes('ReedZoomLandingView')) {
 
 // UIKit's zoom keeps its leading-edge interaction. Add an interior pan that
 // uses the same zoom when the reader completes a horizontal return gesture.
-patch(transition, zoomEnabler, `private final class ReedZoomContentSwipe: NSObject, UIGestureRecognizerDelegate {
-  private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(finishSwipe(_:)))
+const contentPan = `private final class ReedZoomContentPan: UIPanGestureRecognizer {
+  // UIKit can claim an interior touch before its zoom gesture can dismiss the screen.
+  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
+    return false
+  }
+}`
+const contentSwipe = `private final class ReedZoomContentSwipe: NSObject, UIGestureRecognizerDelegate {
+  private lazy var pan = ReedZoomContentPan(target: self, action: #selector(finishSwipe(_:)))
   private weak var controller: UIViewController?
   private var direction: CGFloat = 1
 
@@ -215,7 +221,9 @@ patch(transition, zoomEnabler, `private final class ReedZoomContentSwipe: NSObje
 }
 
 ${zoomEnabler}
-  private let reedContentSwipe = ReedZoomContentSwipe()`)
+  private let reedContentSwipe = ReedZoomContentSwipe()`
+const previousContentSwipe = contentSwipe.replace('ReedZoomContentPan(target:', 'UIPanGestureRecognizer(target:')
+patch(transition, zoomEnabler, `${contentPan}\n\n${contentSwipe}`, previousContentSwipe)
 
 const configureZoom = `      if #available(iOS 18.0, *) {
         let options = UIViewController.Transition.ZoomOptions()`
