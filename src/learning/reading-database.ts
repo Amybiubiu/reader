@@ -325,12 +325,13 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
     deleteVocabularyTerms(operationId, selections) {
       recordWordOperation(operationId, 'vocabulary_terms_deleted', null, Date.now(), { selections }, () =>
         selections.reduce((changes, { id, term }) => {
-          const previous = db.getFirstSync<{ terms: string }>(
-            'SELECT terms FROM reading_vocabulary_sentences WHERE user_id = ? AND id = ?', localReader, id)
+          const previous = db.getFirstSync<{ terms: string; sentence: string }>(
+            'SELECT terms, sentence FROM reading_vocabulary_sentences WHERE user_id = ? AND id = ?', localReader, id)
           if (!previous) return changes
           const terms = JSON.parse(previous.terms) as VocabularyTerm[]
           const kept = terms.filter((entry) => entry.kind !== term.kind || entry.start !== term.start || entry.text !== term.text)
-          if (terms.length === kept.length) return changes
+          const legacyPassage = !terms.length && term.kind === 'passage' && term.start === 0 && term.text === previous.sentence
+          if (!legacyPassage && terms.length === kept.length) return changes
           return changes + (kept.length
             ? db.runSync('UPDATE reading_vocabulary_sentences SET terms = ? WHERE user_id = ? AND id = ?', JSON.stringify(kept), localReader, id)
             : db.runSync('DELETE FROM reading_vocabulary_sentences WHERE user_id = ? AND id = ?', localReader, id)).changes

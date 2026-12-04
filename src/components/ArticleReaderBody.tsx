@@ -116,7 +116,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   const viewImage = t('查看图片', 'View image')
   const lookupEnabled = !!onVocabularyAction
   const systemVocabularyMenu = lookupEnabled && supportsArticleWebSelectionMenu
-  const vocabularyActionTitle = t('添加到生词本', 'Add to Vocabulary')
+  const vocabularyActionTitle = t('查询', 'Look Up')
   const webview = useRef<WebView>(null)
   const nativeText = !richHtml && canRenderNativeArticleText(readerFontStyle, lookupEnabled || !!wordAnchor) ? text : undefined
   const serif = readerFontStyle === 'serif'
@@ -184,7 +184,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   main:lang(en){hyphens:auto;}
   main{touch-action:manipulation;}
   mark.reed-saved-word{color:inherit;border-radius:4px;background-color:rgba(240,186,58,0.36);
-    -webkit-box-decoration-break:clone;box-decoration-break:clone;}
+    -webkit-box-decoration-break:clone;box-decoration-break:clone;${lookupEnabled ? 'cursor:pointer;' : ''}}
   p{margin:0 0 var(--reader-paragraph-spacing,20px);hanging-punctuation:allow-end last;}
   main > :last-child,blockquote > :last-child,li > :last-child,figure > :last-child{margin-bottom:0;}
   main > :first-child{margin-top:0;}
@@ -272,11 +272,13 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     observer.observe(table.firstElementChild);
   });
   let touch, firstTap;
+  const nonReactionText = '.article-table,pre,code';
   const ignore = (event) => !event.isPrimary || event.button !== 0
-    || event.target.closest('a,img,button,[role="button"],.article-table,pre,code');
+    || event.target.closest('a,img,button,[role="button"]');
   const resetTap = () => { touch = undefined; firstTap = undefined; };
   main.addEventListener('pointerdown',(event) => {
-    if (ignore(event)) { resetTap(); return; }
+    if (ignore(event) || (event.target.closest(nonReactionText) &&
+      !(lookupEnabled && event.target.closest('mark.reed-saved-word')))) { resetTap(); return; }
     touch = { id:event.pointerId, x:event.clientX, y:event.clientY, at:performance.now() };
   },{passive:true});
   main.addEventListener('pointermove',(event) => {
@@ -289,6 +291,10 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     const at = performance.now();
     if (ignore(event) || start?.id !== event.pointerId || at-start.at > 250
       || Math.hypot(event.clientX-start.x,event.clientY-start.y)>10 || getSelection()?.isCollapsed===false) {
+      resetTap();
+      return;
+    }
+    if ((lookupEnabled && lookupSavedMark(event.target)) || event.target.closest(nonReactionText)) {
       resetTap();
       return;
     }
@@ -387,9 +393,9 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
               const context = hit?.context
               if (context && (typeof context.text !== 'string' || context.text.length > vocabularySelectionLimit + 2400
                 || !Number.isSafeInteger(context.character) || context.character < 0 || context.character > hit.character)) return
-              if (systemVocabularyMenu) {
-                if (kind === 'vocabularyLookup' && hit) onVocabularyAction?.(hit)
-              } else if (kind === 'vocabularySelection') {
+              if (kind === 'vocabularyLookup') {
+                if (hit) onVocabularyAction?.(hit)
+              } else if (!systemVocabularyMenu) {
                 onWebSelectionChange?.(hit && { hit, clear: clearWebSelection })
               }
             } else if (kind === 'doubleTap' && value && Number.isFinite(value.x) && Number.isFinite(value.y)

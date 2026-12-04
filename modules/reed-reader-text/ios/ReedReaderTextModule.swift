@@ -233,6 +233,7 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
   private let wordTokens = try? NSRegularExpression(pattern: #"[\p{L}\p{M}]+(?:['’‑-][\p{L}\p{M}]+)*"#)
   private var savedWords = Set<String>()
   private var savedRanges: [NSRange] = []
+  private var tappedSavedRange: NSRange?
   private var wordAnchor: ReaderWordAnchor?
   private var lastAnchorOffset: CGFloat?
   private var measuredWidth: CGFloat = 0
@@ -241,6 +242,7 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
   private var baselineCompensation: CGFloat = 0
   private var document: ReaderTextDocument?
   private lazy var doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+  private lazy var savedTap = UITapGestureRecognizer(target: self, action: #selector(handleSavedTap(_:)))
 
   required init(appContext: AppContext? = nil) {
     if #available(iOS 16.0, *) {
@@ -269,6 +271,8 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     doubleTap.numberOfTapsRequired = 2
     doubleTap.delegate = self
     reader.addGestureRecognizer(doubleTap)
+    savedTap.delegate = self
+    reader.addGestureRecognizer(savedTap)
   }
 
   func setDocument(_ document: ReaderTextDocument) {
@@ -400,10 +404,8 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     return vocabularyMenu(for: range, suggestedActions: suggestedActions)
   }
 
-  @available(iOS 16.0, *)
-  private func vocabularyMenu(for range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-    guard let addVocabularyTitle, range.length <= 8000,
-          let selection = inputRange(range), let text = reader.text(in: selection) else { return nil }
+  private func vocabularyHit(for range: NSRange) -> [String: Any]? {
+    guard range.length <= 8000, let selection = inputRange(range), let text = reader.text(in: selection) else { return nil }
     let excerpt = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !excerpt.isEmpty, excerpt.rangeOfCharacter(from: .alphanumerics) != nil else { return nil }
     let character = range.location + (text as NSString).range(of: excerpt).location
@@ -414,23 +416,68 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     let contextStart = max(paragraph.location, character - 1200)
     let contextEnd = min(NSMaxRange(paragraph), NSMaxRange(wordRange) + 1200)
     let context = source.substring(with: NSRange(location: contextStart, length: contextEnd - contextStart))
-    let action = UIAction(title: addVocabularyTitle, image: UIImage(systemName: "bookmark")) { [weak self] _ in
+    return ["word": excerpt, "character": character, "offsetY": offset,
+            "context": ["text": context, "character": contextStart]]
+  }
+
+  @available(iOS 16.0, *)
+  private func vocabularyMenu(for range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+    guard let addVocabularyTitle, let hit = vocabularyHit(for: range) else { return nil }
+    let action = UIAction(title: addVocabularyTitle, image: UIImage(systemName: "magnifyingglass")) { [weak self] _ in
       self?.reader.selectedTextRange = nil
-      self?.onVocabularyAction(["word": excerpt, "character": character, "offsetY": offset,
-                                "context": ["text": context, "character": contextStart]])
+      self?.onVocabularyAction(hit)
     }
-    return UIMenu(children: [action] + suggestedActions)
+    return UIMenu(children: [action] + excludingSystemLookup(suggestedActions))
+  }
+
+  private func excludingSystemLookup(_ elements: [UIMenuElement]) -> [UIMenuElement] {
+    elements.compactMap { element in
+      if let command = element as? UICommand {
+        switch NSStringFromSelector(command.action) {
+        case "lookup:", "_lookup:", "define:", "_define:": return nil
+        default: return command
+        }
+      }
+      guard let menu = element as? UIMenu, !menu.children.isEmpty else { return element }
+      // UIKit groups Find Selection and Translate with Look Up. Keep the other commands.
+      let remaining = excludingSystemLookup(menu.children)
+      return remaining.isEmpty ? nil : menu.replacingChildren(remaining)
+    }
+  }
+
+  private func savedRange(at point: CGPoint) -> NSRange? {
+    guard let position = reader.closestPosition(to: point) else { return nil }
+    let character = reader.offset(from: reader.beginningOfDocument, to: position)
+    return savedRanges.filter { $0.location <= character && character <= NSMaxRange($0) }
+      .sorted { $0.length < $1.length }.first { range in
+        guard let selection = inputRange(range) else { return false }
+        return reader.selectionRects(for: selection).contains { $0.rect.contains(point) }
+    }
   }
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    gestureRecognizer !== doubleTap || (addVocabularyTitle == nil && reader.selectedRange.length == 0)
+    if gestureRecognizer === savedTap {
+      tappedSavedRange = nil
+      guard addVocabularyTitle != nil, reader.isSelectable, reader.selectedRange.length == 0, !savedRanges.isEmpty else { return false }
+      tappedSavedRange = savedRange(at: touch.location(in: reader))
+      return tappedSavedRange != nil
+    }
+    return gestureRecognizer !== doubleTap || (addVocabularyTitle == nil && reader.selectedRange.length == 0)
   }
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                          shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-    guard gestureRecognizer === doubleTap, let textTap = otherGestureRecognizer as? UITapGestureRecognizer,
-          textTap !== doubleTap, let view = textTap.view, view === reader || view.isDescendant(of: reader) else { return false }
-    return textTap.numberOfTapsRequired == 2
+    guard let textTap = otherGestureRecognizer as? UITapGestureRecognizer, textTap !== doubleTap, textTap !== savedTap,
+          let view = textTap.view, view === reader || view.isDescendant(of: reader) else { return false }
+    if gestureRecognizer === savedTap { return textTap.numberOfTapsRequired == 1 }
+    return gestureRecognizer === doubleTap && textTap.numberOfTapsRequired == 2
+  }
+
+  @objc private func handleSavedTap(_ gesture: UITapGestureRecognizer) {
+    guard gesture.state == .recognized, let range = tappedSavedRange,
+          savedRanges.contains(range), let hit = vocabularyHit(for: range) else { return }
+    tappedSavedRange = nil
+    onVocabularyAction(hit)
   }
 
   @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
