@@ -10,7 +10,8 @@ import { useReportTabReady } from '../../components/DeferredTabPreload'
 import { Feed } from '../../components/Feed'
 import { GlassControlSurface, hasSoftScrollEdgeStyle, SystemHomeChannelLabel, SystemHomeScrollEdge } from '../../components/GlassControl'
 import { ReedGlyph } from '../../components/ReedGlyph'
-import { Avatar, Page, Text } from '../../components/ui'
+import { Avatar, Icon, Page, Text } from '../../components/ui'
+import { isOfflineReadingSupported } from '../../learning/store'
 import { useI18n } from '../../lib/i18n'
 import { useAllowTextScaling, usePalette, useSession } from '../../lib/state'
 import { useNativeGlass } from '../../lib/useNativeGlass'
@@ -230,6 +231,15 @@ function HomeToolbar({ glass }: { glass: boolean }) {
         </View>
       </>}
     </Pressable>
+    {isOfflineReadingSupported && <Pressable accessibilityRole="button" accessibilityLabel={t('离线阅读', 'Offline reading')}
+      testID="home-offline-reading" onPress={() => router.push('/reading')} style={styles.toolbarButton}>
+      {({ pressed }) => <>
+        {renderSurface(styles.roundSurface, pressed)}
+        <View pointerEvents="none" style={pressed && styles.toolbarPressed}>
+          <Icon name="book-outline" size={18} color={p.foreground} />
+        </View>
+      </>}
+    </Pressable>}
     <Pressable accessibilityRole="button" accessibilityLabel={t('添加信息源', 'Add a source')} testID="home-add-rss"
       onPress={() => router.push('/add-subscription')} style={styles.toolbarButton}>
       {({ pressed }) => <>
