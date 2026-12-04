@@ -38,7 +38,7 @@ function celebrationSource() {
 }
 
 export function ArticleReadingCelebration({ completion, bottom, onDone }: {
-  completion: ReadingCompletion
+  completion?: ReadingCompletion
   bottom: number
   onDone: () => void
 }) {
@@ -50,9 +50,9 @@ export function ArticleReadingCelebration({ completion, bottom, onDone }: {
     const timeout = setTimeout(onDone, reduceMotion ? 1800 : 5800)
     return () => clearTimeout(timeout)
   }, [onDone, reduceMotion])
-  const days = formatNumber(completion.streak)
+  const days = formatNumber(completion?.streak ?? 0)
   const title = t('今天阅读计划已完成', 'Today’s reading plan is complete')
-  const streak = completion.streak > 1 ? t(`连续打卡 ${days} 天`, `${days}-day reading streak`) : undefined
+  const streak = completion && completion.streak > 1 ? t(`连续打卡 ${days} 天`, `${days}-day reading streak`) : undefined
 
   return <View testID="article-reading-celebration" pointerEvents="none" style={styles.overlay}>
     {source && <View testID="article-reading-confetti" style={styles.overlay}

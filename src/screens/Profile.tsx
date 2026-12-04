@@ -28,7 +28,7 @@ import { ProfileAtmosphere, ProfileCover, useProfilePalette } from './ProfileCov
 import { ProfileRating } from './ProfileRating'
 import { useProfileScrollOffsets } from './useProfileScrollOffsets'
 import { usePagedTabs } from '../lib/usePagedTabs'
-import { guestProfileTabs, personalProfileTabs, profileTabs, useProfileActivityStore, vocabularyTab,
+import { profileTabs, useProfileActivityStore,
   type ProfileTab as Tab, type ProfileComment } from './useProfileActivity'
 import { useI18n } from '../lib/i18n'
 import { useNativeGlass } from '../lib/useNativeGlass'
@@ -65,10 +65,8 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const site = value?.userType === 'SITE'
   const guest = mine && !user
   const hasVocabulary = isOfflineReadingSupported && (mine || own) && !site
-  const tabs: readonly Tab[] = hasVocabulary ? (guest ? guestProfileTabs : personalProfileTabs) : profileTabs
-  const defaultTab = hasVocabulary ? vocabularyTab : profileTabs[1]
-  const [selectedTab, setTab] = useState<Tab>(() => tabs.find((item) => item.query === initialTab || item.id === initialTab) ?? defaultTab)
-  const tab = tabs.includes(selectedTab) ? selectedTab : defaultTab
+  const tabs = profileTabs
+  const [tab, setTab] = useState<Tab>(() => tabs.find((item) => item.query === initialTab || item.id === initialTab) ?? tabs[1])
   const [bookmarkMode, setBookmarkMode] = useState<BookmarkMode>('articles')
   const [savedVisited, setSavedVisited] = useState(tab.id === 'saved')
   const [busy, setBusy] = useState(false)
@@ -204,7 +202,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
       : <ArticleCard article={'article' in item ? item.article : item} profile={!site} tintedProfile={tintedProfile} />,
   [accountId, site, tintedProfile, viewerId])
   useEffect(() => {
-    if (!focused || !showTabs || tab.id === 'vocabulary') return
+    if (!focused || !showTabs) return
     const index = tabs.indexOf(tab)
     const warm = setTimeout(() => {
       const before = tabs[index - 1]
@@ -237,7 +235,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     }
   }, [activityStore, reload, reloadFolders, tab])
   const pullRefresh = usePullToRefresh({
-    enabled: own && showTabs && focused && tab.id !== 'vocabulary',
+    enabled: own && showTabs && focused,
     refreshing,
     onRefresh: refresh,
     offset: coverScroll,
@@ -346,11 +344,20 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     ? <LoginInline subText={t('登录账号，查看个人主页', 'Sign in to view your profile')} onPress={signIn} />
     : <AccountLoading size={24} style={styles.listFrame} />
 
-  if (guest && !hasVocabulary) {
+  const vocabularyAction = hasVocabulary && ready && !isBlocked && <Pressable testID="profile-vocabulary"
+    accessibilityRole="button" onPress={() => router.push('/vocabulary')}
+    style={({ pressed }) => [styles.vocabularyAction, pressed && styles.pressed]}>
+    <Icon name="book-outline" size={18} color={p.foreground} />
+    <Text style={styles.vocabularyLabel}>{t('生词本', 'Vocabulary')}</Text>
+    <Icon name="chevron-forward" size={14} color={p.secondary} />
+  </Pressable>
+
+  if (guest) {
     return <Page>
       <View style={{ paddingTop: top, paddingLeft: left + backButtonInset }}>
         <BackButton />
       </View>
+      {vocabularyAction && <View style={styles.profileSummary}>{vocabularyAction}</View>}
       {guestContent}
     </Page>
   }
@@ -383,10 +390,6 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     {hasVocabulary && !value && <View pointerEvents="none" style={[styles.siteCompactTitle, { top }]}>
       <Text numberOfLines={1} accessibilityRole="header" style={styles.siteCompactText}>{user?.username || t('我的主页', 'My profile')}</Text>
     </View>}
-    {guest && ready && tab.id === 'vocabulary' && <Pressable accessibilityRole="button" onPress={signIn}
-      style={({ pressed }) => [styles.profileSignIn, pressed && styles.pressed]}>
-      <Text style={{ color: p.green }}>{t('登录', 'Sign In')}</Text>
-    </Pressable>}
     {!!value && <NativeMenuButton label={moreLabel} testID="native-profile-menu" actions={actions} style={styles.iconButton} glassDark={glassDark}
       fallback={<Pressable testID="native-profile-menu" accessibilityRole="button" accessibilityLabel={moreLabel}
         accessibilityState={{ expanded: menuOpen }} onPress={() => setMenuOpen(true)}
@@ -422,11 +425,10 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     </Pressable>}
     {site && relationUsers.length > 0 && <Text style={[styles.siteRelationHeading, { color: p.secondary }]}>{t('TA 们也订阅了', 'Other subscribers also follow')}</Text>}
   </View>
-  const followLabel = own ? t('编辑个人资料', 'Edit profile')
-    : site ? (value?.hasFollow ? t('已订阅', 'Subscribed') : t('订阅', 'Subscribe'))
+  const followLabel = site ? (value?.hasFollow ? t('已订阅', 'Subscribed') : t('订阅', 'Subscribe'))
       : (value?.hasFollow ? t('已关注', 'Following') : t('关注', 'Follow'))
-  const onFollow = () => own ? router.push('/edit-profile') : void changeFollow()
-  const followAction = value && (site || own || blockResolved) ? (glass && SystemGlassAction
+  const onFollow = () => { void changeFollow() }
+  const followAction = value && (site || blockResolved) ? (glass && SystemGlassAction
     ? <View style={styles.follow}>
       <Text accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
         style={[styles.followText, styles.measureOnly]}>{followLabel}</Text>
@@ -439,6 +441,12 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
       }, pressed && styles.pressed]}>
       <Text style={styles.followText}>{followLabel}</Text>
     </GlassPressable>) : null
+  const editAction = <Pressable testID="profile-primary-action" accessibilityRole="button"
+    onPress={() => router.push('/edit-profile')} style={({ pressed }) => [styles.editAction, pressed && styles.pressed]}>
+    <View style={[styles.editSurface, { borderColor: p.border, backgroundColor: p.raised }]}>
+      <Text style={styles.editLabel}>{t('编辑个人资料', 'Edit profile')}</Text>
+    </View>
+  </Pressable>
   const description = site && locale === 'zh-CN' ? value?.descriptionZh || value?.description : value?.description
   const header = isBlocked ? <View style={[styles.blocked, { paddingTop: top + 100 }]}>
     <Image source={require('../../assets/reed/icons/profile-blocked.png')} style={styles.blockedIcon} contentFit="contain" />
@@ -509,7 +517,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
             <View pointerEvents="none" style={[styles.profileAvatarFrame, { borderColor: p.atmosphere?.join ?? p.background }]}>
               <Avatar uri={value.avatar} name={value.username} size={56} userId={value.userId} fallbackFontSize={23} local={profile.localAvatar} />
             </View>
-            {followAction}
+            {own ? editAction : followAction}
           </View>
           <View pointerEvents="none">
             <Text style={styles.profileName}>{value.username}</Text>
@@ -533,6 +541,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
             })}
           </View>}
           {!own && relationRow}
+          {vocabularyAction}
         </View>
       </>}
   </View> : !hasVocabulary && profile.loading ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
@@ -544,7 +553,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
       <View style={[styles.pendingName, { backgroundColor: p.raised }]} />
       <View style={[styles.pendingDescription, { backgroundColor: p.raised }]} />
     </View>
-  </View> : <View style={{ height: top + 48 }} />
+  </View> : <View style={[styles.profileSummary, { paddingTop: top + 48 }]}>{vocabularyAction}</View>
   handleScroll.current = (event) => {
     if (!focused) return
     if (menuOpen) setMenuOpen(false)
@@ -604,10 +613,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
           style={[styles.listFrame, tabsTop == null && styles.hiddenPager]}>
           {tabs.map((page, index) => {
             const selected = page.id === tab.id
-            const remotePage = page.id !== 'vocabulary'
-            const placeholder = !remotePage ? undefined : guest
-              ? <View style={{ minHeight: Math.max(0, viewportHeight - (tabsTop ?? 0) - tabsHeight - bottom) }}>{guestContent}</View>
-              : !value ? empty : undefined
+            const placeholder = !value ? empty : undefined
             return <View key={page.id} collapsable={false} accessibilityElementsHidden={!selected}
               importantForAccessibility={selected ? 'auto' : 'no-hide-descendants'}
               style={[styles.pagerPage, { width }]}>
@@ -621,7 +627,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
                 minHeight={pinOffset == null || !viewportHeight ? undefined : viewportHeight + pinOffset}
                 paddingBottom={bottom} fallbackPosts={page.id === 'posts' ? value?.submitList : undefined}
                 saved={page.id === 'saved' ? savedList : undefined} placeholder={placeholder}
-                onRefresh={own && selected && remotePage && Platform.OS !== 'ios' ? refresh : undefined} refreshing={selected && refreshing}
+                onRefresh={own && selected && Platform.OS !== 'ios' ? refresh : undefined} refreshing={selected && refreshing}
                 refreshTint={onCover ? '#fff' : p.green} renderItem={renderRow} />
             </View>
           })}
@@ -760,7 +766,6 @@ const styles = StyleSheet.create({
   compactProfileName: { flexShrink: 1, minWidth: 0, fontSize: 15, lineHeight: 20, fontWeight: '700' },
   controls: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   iconButton: { width: backButtonSize, height: backButtonSize, alignItems: 'center', justifyContent: 'center' },
-  profileSignIn: { minHeight: 44, minWidth: 44, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
   noticeWrap: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 32 },
   notice: { color: '#fff', backgroundColor: '#000c', textAlign: 'center', paddingHorizontal: 15, paddingVertical: 10, borderRadius: 8,
     fontSize: 14, lineHeight: 20, overflow: 'hidden' },
@@ -789,6 +794,13 @@ const styles = StyleSheet.create({
   pendingName: { width: 116, height: 18, marginTop: 18, borderRadius: 4 },
   pendingDescription: { width: 76, height: 13, marginTop: 9, marginBottom: 27, borderRadius: 4 },
   profileDescription: { marginTop: 12 },
+  editAction: { minHeight: 44, justifyContent: 'center', flexShrink: 1 },
+  editSurface: { minHeight: 30, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 5,
+    borderRadius: 16, borderWidth: StyleSheet.hairlineWidth },
+  editLabel: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  vocabularyAction: { alignSelf: 'flex-start', minHeight: 44, marginTop: 6, flexDirection: 'row',
+    alignItems: 'center', gap: 8, paddingRight: 12 },
+  vocabularyLabel: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
   name: { fontSize: 18, lineHeight: 23.4, fontWeight: '600' },
   description: { fontSize: 15, lineHeight: 22 },
   follow: { minWidth: 64, minHeight: 44, paddingHorizontal: 16, paddingVertical: 10, flexShrink: 1,

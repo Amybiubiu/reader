@@ -930,6 +930,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       setVocabularySheet({
         word: term?.text,
         sentence: contexts.map(({ text }) => text).join('\n\n'),
+        translationSource: term ? undefined : hit.word.trim(),
         terms: displayedTerms,
         savedContexts: key ? vocabulary.filter(({ id, terms }) => id !== existing?.id
           && terms.some(({ text }) => normalizeVocabularyWord(text) === key)) : [],
@@ -1152,7 +1153,6 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       </Pressable>
     </Animated.View>}
     <View pointerEvents="box-none" style={styles.headerActions}>
-      {bookmarkControl}
       {!!article && !!store && <ArticleReadingProgress daily={checkpoint.daily} articlePercent={checkpoint.percent}
         durationMs={checkpoint.durationMs} style={styles.headerBookmark}
         surface={(pressed) => glass
@@ -1160,6 +1160,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
           : <View pointerEvents="none" style={[styles.bookmarkSurface, {
             backgroundColor: p.background, borderColor: p.border, borderWidth: StyleSheet.hairlineWidth,
           }]} />} />}
+      {bookmarkControl}
       {menuControl}
     </View>
   </View>
@@ -1468,10 +1469,11 @@ const styles = StyleSheet.create({
   date: { flexShrink: 1, fontSize: 13 },
   footerBlur: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   bottom: { position: 'absolute', left: 0, right: 0, alignItems: 'center', paddingHorizontal: 16 },
-  footerRow: { width: '100%', maxWidth: 520, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 10 },
+  footerRow: { width: '100%', maxWidth: 520, flexDirection: 'row', alignItems: 'center', gap: 10 },
   footerSurface: { position: 'absolute', top: actionSurfaceInset, bottom: actionSurfaceInset, left: 0, right: 0, borderRadius: actionRadius },
   roundFooterSurface: { left: actionSurfaceInset, right: actionSurfaceInset },
-  footerButton: { height: actionHeight, minWidth: 52, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
+  footerButton: { height: actionHeight, minWidth: 52, paddingHorizontal: 14, marginRight: 'auto',
+    alignItems: 'center', justifyContent: 'center' },
   footerReadingButton: { width: actionHeight, height: actionHeight, alignItems: 'center', justifyContent: 'center' },
   footerLike: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   likeCount: { fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },

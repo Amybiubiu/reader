@@ -1,5 +1,8 @@
 import CoreText
 import ExpoModulesCore
+import NaturalLanguage
+import SwiftUI
+import Translation
 import UIKit
 
 struct ReaderTextDocument: Record {
@@ -33,6 +36,15 @@ public final class ReedReaderTextModule: Module {
       return false
     }
 
+    Constant("supportsArticleWebSelectionMenu") {
+      if #available(iOS 16.0, *) { return true }
+      return false
+    }
+    Constant("supportsSentenceTranslation") {
+      if #available(iOS 18.0, *) { return true }
+      return false
+    }
+
     AsyncFunction("preparePullRefreshFeedback") { [weak self] () -> Void in
       self?.pullRefreshImpact.prepare()
     }.runOnQueue(.main)
@@ -59,6 +71,14 @@ public final class ReedReaderTextModule: Module {
 
     View(ReedKeyboardDockView.self) {
       ViewName("KeyboardDock")
+    }
+
+    View(ReedSentenceTranslationView.self) {
+      ViewName("SentenceTranslation")
+      Events("onTranslationResult")
+      Prop("request") { (view: ReedSentenceTranslationView, request: ReedSentenceTranslationRequest) in
+        view.translate(request)
+      }
     }
   }
 }
@@ -410,6 +430,79 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     }
     if let start = chineseStart {
       attributed.addAttribute(.font, value: chinese, range: NSRange(location: start, length: offset - start))
+    }
+  }
+}
+
+struct ReedSentenceTranslationRequest: Record {
+  @Field var text = ""
+}
+
+final class ReedSentenceTranslationView: ExpoView {
+  let onTranslationResult = EventDispatcher()
+  private var text: String?
+  private var host: UIViewController?
+
+  func translate(_ request: ReedSentenceTranslationRequest) {
+    guard text != request.text else { return }
+    text = request.text
+    removeHost()
+    startTranslation()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil {
+      removeHost()
+    } else {
+      startTranslation()
+    }
+  }
+
+  private func startTranslation() {
+    guard #available(iOS 18.0, *), window != nil, host == nil,
+          let text, !text.isEmpty, let parent = reactViewController() else { return }
+
+    let controller = UIHostingController(rootView: ReedSentenceTranslationTask(text: text) { [weak self] translation in
+      guard let self, self.window != nil, self.text == text else { return }
+      if let translation {
+        self.onTranslationResult(["translation": translation])
+      } else {
+        self.onTranslationResult([:])
+      }
+    })
+    controller.view.backgroundColor = .clear
+    controller.view.isUserInteractionEnabled = false
+    controller.view.accessibilityElementsHidden = true
+    host = controller
+    parent.addChild(controller)
+    controller.view.frame = bounds
+    controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    addSubview(controller.view)
+    controller.didMove(toParent: parent)
+  }
+
+  private func removeHost() {
+    guard let host else { return }
+    host.willMove(toParent: nil)
+    host.view.removeFromSuperview()
+    host.removeFromParent()
+    self.host = nil
+  }
+}
+
+@available(iOS 18.0, *)
+private struct ReedSentenceTranslationTask: View {
+  let text: String
+  let onResult: @MainActor (String?) -> Void
+
+  var body: some View {
+    let language = NLLanguageRecognizer.dominantLanguage(for: text)
+    let isChinese = language == .simplifiedChinese || language == .traditionalChinese
+    Color.clear.translationTask(target: Locale.Language(identifier: isChinese ? "en" : "zh-Hans")) { session in
+      let response = try? await session.translate(text)
+      guard !Task.isCancelled else { return }
+      onResult(response?.targetText)
     }
   }
 }

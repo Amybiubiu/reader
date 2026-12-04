@@ -34,8 +34,18 @@ const readerModule = Platform.OS === 'ios'
     keyboardDockAvailable?: boolean
     supportsReadingFontStyles?: boolean
     supportsVocabularySelection?: boolean
+    supportsArticleWebSelectionMenu?: boolean
+    supportsSentenceTranslation?: boolean
   }>('ReedReaderText') : null
 const NativeView = readerModule?.available === true ? requireNativeViewManager<NativeViewProps>('ReedReaderText') : null
+export const supportsArticleWebSelectionMenu = readerModule?.supportsArticleWebSelectionMenu === true
+
+interface SentenceTranslationProps extends ViewProps {
+  request: { text: string }
+  onTranslationResult: (event: NativeSyntheticEvent<{ translation?: string }>) => void
+}
+export const NativeSentenceTranslation = readerModule?.supportsSentenceTranslation === true
+  ? requireNativeViewManager<SentenceTranslationProps>('ReedReaderText', 'SentenceTranslation') : null
 export function canRenderNativeArticleText(fontStyle: ReadingFontStyle, needsVocabularySelection = false) {
   if (needsVocabularySelection && readerModule?.supportsVocabularySelection !== true) return false
   return NativeView != null && (fontStyle === 'sans' || readerModule?.supportsReadingFontStyles === true)

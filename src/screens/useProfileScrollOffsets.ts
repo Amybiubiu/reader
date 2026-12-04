@@ -29,7 +29,7 @@ export function useProfileScrollOffsets({ tabs, tab, bookmarkMode, pinOffset, vi
   const currentY = useRef(0)
   const activeTab = useRef(tab.id)
   const scenes = useRef<Record<TabId, Scene>>({
-    vocabulary: { offset: 0 }, liked: { offset: 0 }, posts: { offset: 0 }, saved: { offset: 0 }, comments: { offset: 0 },
+    liked: { offset: 0 }, posts: { offset: 0 }, saved: { offset: 0 }, comments: { offset: 0 },
   })
   const savedOffsets = useRef<Partial<Record<ScrollKey, number>>>({})
   const pendingMode = useRef<number | undefined>(undefined)

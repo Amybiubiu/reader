@@ -10,10 +10,7 @@ export const profileTabs = [
   { id: 'saved', query: 'bookmark', zh: '收藏', en: 'Saved', endpoint: '/bookmarks' },
   { id: 'comments', query: 'comment', zh: '评论', en: 'Comments', endpoint: '/myComment' },
 ] as const
-export const vocabularyTab = { id: 'vocabulary', query: 'vocabulary', zh: '生词本', en: 'Words' } as const
-export const personalProfileTabs = [vocabularyTab, ...profileTabs] as const
-export const guestProfileTabs = [vocabularyTab, profileTabs[1]] as const
-export type ProfileTab = typeof personalProfileTabs[number]
+export type ProfileTab = typeof profileTabs[number]
 
 type ActivityPage = {
   rows?: ProfileItem[]
@@ -61,7 +58,7 @@ function createActivityStore({ userId, own, folderId }: ActivityScope) {
 
   async function load(target: ProfileTab, reset = false) {
     const { id } = target
-    if (!('endpoint' in target) || !userId || (!reset && requests.has(id))) return
+    if (!userId || (!reset && requests.has(id))) return
     const running = requests.get(id)
     const previous = running ? running.previous : pages.get(id)
     const current = previous ?? emptyPage

@@ -1,17 +1,15 @@
 import { memo, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { Animated, RefreshControl, StyleSheet, View, findNodeHandle, type FlatList, type ListRenderItem, type ScrollViewProps } from 'react-native'
-import type { VocabularySentence } from '../learning/reading-types'
 import type { Article } from '../lib/api'
 import { usePalette } from '../lib/state'
 import { AccountArticleSkeleton, AccountEmpty, AccountListFooter, AccountLoading, AccountRetry } from './AccountListStates'
 import { ProfileBookmarkToolbar, type BookmarkMode, type ProfileBookmarkFolder } from './ProfileBookmarks'
-import { ProfileVocabularyEmpty, ProfileVocabularyRow, useProfileVocabulary } from './ProfileVocabulary'
 import { profileItemKey, useProfileActivityPage, type ProfileActivityStore, type ProfileItem, type ProfileTab } from './useProfileActivity'
 import { useI18n } from '../lib/i18n'
 
 type FolderRow = { folder: ProfileBookmarkFolder }
 export type ProfileActivityItem = ProfileItem | FolderRow
-export type ProfileListItem = ProfileActivityItem | { vocabulary: VocabularySentence }
+export type ProfileListItem = ProfileActivityItem
 
 type Props = {
   tab: ProfileTab
@@ -52,7 +50,6 @@ type Props = {
 const emptyRows: ProfileListItem[] = []
 
 function keyForRow(item: ProfileListItem) {
-  if ('vocabulary' in item) return 'sentence-' + item.vocabulary.id
   return 'folder' in item ? 'folder-' + item.folder.id : profileItemKey(item)
 }
 
@@ -63,23 +60,13 @@ export const ProfileActivityList = memo(function ProfileActivityList({
 }: Props) {
   const { t } = useI18n()
   const { green } = usePalette()
-  const vocabularyTab = tab.id === 'vocabulary'
-  const activity = useProfileActivityPage(store, tab, prepare && !disabled && !vocabularyTab)
-  const vocabulary = useProfileVocabulary(vocabularyTab && active && !disabled)
-  const wordRows = useMemo(() => vocabulary.words.map((entry) => ({ vocabulary: entry })), [vocabulary.words])
+  const activity = useProfileActivityPage(store, tab, prepare && !disabled)
   const savedTab = tab.id === 'saved' ? saved : undefined
   const showingFolders = savedTab?.mode === 'folders'
   const articleRows = activity.rows ?? (tab.id === 'posts' ? fallbackPosts : undefined) ?? emptyRows
-  const rows = disabled ? emptyRows : vocabularyTab ? wordRows : showingFolders ? savedTab.rows : articleRows
-  const source = vocabularyTab ? vocabulary : showingFolders ? savedTab : activity
+  const rows = disabled ? emptyRows : showingFolders ? savedTab.rows : articleRows
+  const source = showingFolders ? savedTab : activity
   const { loading, error, retry } = source
-  const removeWord = vocabulary.remove
-  const renderRow = useCallback<ListRenderItem<ProfileListItem>>((info) => {
-    const { item } = info
-    return 'vocabulary' in item
-      ? <ProfileVocabularyRow entry={item.vocabulary} remove={removeWord} />
-      : renderItem({ ...info, item })
-  }, [removeWord, renderItem])
 
   // Native contentOffset initializes a scene on mount. Later restores use its ref so that
   // rendering newly loaded rows cannot reset an already scrolled scene.
@@ -100,10 +87,9 @@ export const ProfileActivityList = memo(function ProfileActivityList({
     if (disabled || placeholder !== undefined) return placeholder == null ? null : <>{placeholder}</>
     if (loading) return site ? <AccountArticleSkeleton /> : <AccountLoading />
     if (error) return <AccountRetry compact title={t('加载失败', 'Couldn’t load content')} retry={retry} />
-    if (vocabularyTab) return <ProfileVocabularyEmpty />
     return <AccountEmpty variant={showingFolders ? 'plain' : 'articles'}>{emptyLabel}</AccountEmpty>
-  }, [disabled, emptyLabel, error, loading, placeholder, retry, showingFolders, site, t, vocabularyTab])
-  const paging = !vocabularyTab && !showingFolders
+  }, [disabled, emptyLabel, error, loading, placeholder, retry, showingFolders, site, t])
+  const paging = !showingFolders
   const listFooter = !disabled && count > 0 && (paging || !!error)
     ? <AccountListFooter loading={paging && activity.loading && !activity.refreshing}
       hasMore={!paging || activity.hasMore} onRetry={error ? retry : undefined} />
@@ -123,7 +109,7 @@ export const ProfileActivityList = memo(function ProfileActivityList({
     ref={attachList}
     style={styles.list}
     data={rows}
-    renderItem={renderRow}
+    renderItem={renderItem}
     keyExtractor={keyForRow}
     ListHeaderComponent={listHeader}
     ListEmptyComponent={listEmpty}

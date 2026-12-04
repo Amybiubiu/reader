@@ -11,7 +11,7 @@ import { useI18n } from '../lib/i18n'
 import { chineseReadingSerifAsset, readingTextStyle, useReadingSerifFallback, type ReadingFontStyle } from '../lib/reading-preferences'
 import { useReduceMotion } from './AnchoredMenu'
 import { ArticleBodySkeleton } from './ArticleDetailState'
-import { NativeArticleText, canRenderNativeArticleText } from './NativeArticleText'
+import { NativeArticleText, canRenderNativeArticleText, supportsArticleWebSelectionMenu } from './NativeArticleText'
 import { Text } from './ui'
 
 const likeAnimation = require('../../assets/reed/animations/article-like.webp')
@@ -88,6 +88,8 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   const { t } = useI18n()
   const viewImage = t('查看图片', 'View image')
   const lookupEnabled = !!onVocabularyAction
+  const systemVocabularyMenu = lookupEnabled && supportsArticleWebSelectionMenu
+  const vocabularyActionTitle = t('查询与收藏', 'Look Up & Save')
   const webview = useRef<WebView>(null)
   const nativeText = !richHtml && canRenderNativeArticleText(readerFontStyle, lookupEnabled || !!wordAnchor) ? text : undefined
   const containsHan = useMemo(() => /\p{Script=Han}/u.test(text ?? richHtml ?? ''), [richHtml, text])
@@ -209,6 +211,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   const main = document.querySelector('main');
   const send = (kind, value) => window.ReactNativeWebView?.postMessage(JSON.stringify({kind,value}));
   const lookupEnabled = ${lookupEnabled};
+  const systemVocabularyMenu = ${systemVocabularyMenu};
   let canReport = false;
   const vocabularySelectionLimit = ${vocabularySelectionLimit};
   ${articleWordWebScript}
@@ -289,7 +292,8 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     });
   });
 </script></html>` }
-  }, [nativeText, paragraphs, richHtml, language, size, lineHeight, color, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, paragraphSpacing, viewImage, lookupEnabled])
+  }, [nativeText, paragraphs, richHtml, language, size, lineHeight, color, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, paragraphSpacing, viewImage,
+    lookupEnabled, systemVocabularyMenu])
   useEffect(() => {
     if (document) applyTypography()
   }, [applyTypography, document])
@@ -321,7 +325,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
         paragraphSpacing={paragraphSpacing} language={language} fontStyle={waitingForNativeFont ? 'sans' : readerFontStyle}
         chineseSerifLoaded={nativeFont === true}
         savedWords={savedWords} wordAnchor={wordAnchor}
-        addVocabularyTitle={lookupEnabled ? t('查询与收藏', 'Look Up & Save') : undefined}
+        addVocabularyTitle={lookupEnabled ? vocabularyActionTitle : undefined}
         onVocabularyAction={onVocabularyAction} onWordAnchorOffset={onWordAnchorOffset}
         onDoubleTap={reactAt} onHeight={(next) => {
           setHeight(next)
@@ -332,6 +336,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
       style={ready ? { height } : styles.measuring}
       onLayout={ready ? (event) => onHeight(event.nativeEvent.layout.height) : undefined}>
       <WebView ref={webview} style={[styles.webView, { backgroundColor: background }]} source={document} scrollEnabled={false}
+        menuItems={systemVocabularyMenu ? [{ key: 'reed-vocabulary-lookup', label: vocabularyActionTitle }] : undefined}
         showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
         onError={() => setFailed(true)} onContentProcessDidTerminate={() => setFailed(true)}
         originWhitelist={['about:blank']} onShouldStartLoadWithRequest={({ url }) => url === 'about:blank'}
@@ -346,14 +351,18 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
               setHeight(Math.ceil(value))
             } else if (kind === 'wordAnchorOffset' && Number.isFinite(value) && value >= 0) {
               onWordAnchorOffset?.(value)
-            } else if (kind === 'vocabularySelection') {
+            } else if (kind === 'vocabularySelection' || kind === 'vocabularyLookup') {
               const hit = typeof value?.word === 'string' && isVocabularySelection(value.word)
                 && Number.isSafeInteger(value.character) && value.character >= 0
                 && Number.isFinite(value.offsetY) && value.offsetY >= 0 ? value as PostWordHit : undefined
               const context = hit?.context
               if (context && (typeof context.text !== 'string' || context.text.length > vocabularySelectionLimit + 2400
                 || !Number.isSafeInteger(context.character) || context.character < 0 || context.character > hit.character)) return
-              onWebSelectionChange?.(hit && { hit, clear: clearWebSelection })
+              if (systemVocabularyMenu) {
+                if (kind === 'vocabularyLookup' && hit) onVocabularyAction?.(hit)
+              } else if (kind === 'vocabularySelection') {
+                onWebSelectionChange?.(hit && { hit, clear: clearWebSelection })
+              }
             } else if (kind === 'doubleTap' && value && Number.isFinite(value.x) && Number.isFinite(value.y)
               && value.x >= 0 && value.y >= 0 && value.y <= (height ?? 0)) {
               reactAt({ x: value.x, y: value.y })

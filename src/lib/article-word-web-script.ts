@@ -92,9 +92,10 @@ export const articleWordWebScript = String.raw`
 
   if (lookupEnabled) {
     let lastSelection;
-    document.addEventListener('selectionchange', () => {
+    let lastHit;
+    let collapsedAt = 0;
+    const readSelection = () => {
       const selection = getSelection();
-      let hit;
       if (selection?.rangeCount === 1 && !selection.isCollapsed) {
         const range = selection.getRangeAt(0);
         const raw = range.toString();
@@ -117,10 +118,21 @@ export const articleWordWebScript = String.raw`
           const within = character - blockStart;
           const windowStart = Math.max(0, within - 1200);
           const contextText = contextRange.toString().slice(windowStart, within + text.length + 1200);
-          hit = { word: text, character, offsetY: Math.max(0, rect.top - main.getBoundingClientRect().top),
+          return { word: text, character, offsetY: Math.max(0, rect.top - main.getBoundingClientRect().top),
             context: { text: contextText, character: blockStart + windowStart } };
-
         }
+      }
+    };
+    document.addEventListener('selectionchange', () => {
+      const hit = readSelection();
+      if (systemVocabularyMenu) {
+        if (hit || !getSelection()?.isCollapsed) {
+          lastHit = hit;
+          collapsedAt = 0;
+        } else if (!collapsedAt) {
+          collapsedAt = Date.now();
+        }
+        return;
       }
       const key = hit ? JSON.stringify(hit) : null;
       if (key !== lastSelection) {
@@ -128,5 +140,15 @@ export const articleWordWebScript = String.raw`
         send('vocabularySelection', hit ?? null);
       }
     });
+    if (systemVocabularyMenu) {
+      window.reedLookUpSelection = () => {
+        // WebKit can dismiss the selection just before it dispatches the menu action.
+        const hit = readSelection() ?? (getSelection()?.isCollapsed && Date.now() - collapsedAt < 500 ? lastHit : undefined);
+        if (!hit) return;
+        lastHit = undefined;
+        getSelection()?.removeAllRanges();
+        send('vocabularyLookup', hit);
+      };
+    }
   }
 `
