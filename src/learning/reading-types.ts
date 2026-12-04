@@ -1,4 +1,5 @@
-import type { LearningArticle } from './articles'
+import type { Article, Detail } from '../lib/api'
+import type { FeedSnapshot, PostFeed } from './post-reading'
 
 export type ReadingLocation = {
   offsetY: number
@@ -26,22 +27,14 @@ export type ReadingCheckpoint = {
   updatedAt: number
 }
 
-export type ReadingCatalogItem = Omit<LearningArticle, 'paragraphs' | 'glossary'> & {
-  progress: ReadingProgress | null
-}
-
-export type ReadingArticleDetail = {
-  article: LearningArticle
-  previous: Pick<LearningArticle, 'id' | 'title'> | null
-  next: Pick<LearningArticle, 'id' | 'title'> | null
-}
-
 export type NewVocabularyWord = {
   word: string
   meaning: string
   articleId: string
   paragraph: number
   character: number
+  sourceOffsetY?: number
+  edition?: 'original' | 'translated'
 }
 
 export type VocabularyWord = NewVocabularyWord & {
@@ -50,8 +43,12 @@ export type VocabularyWord = NewVocabularyWord & {
 }
 
 export type ReadingStore = {
-  listArticles(): ReadingCatalogItem[]
-  getArticle(id: string): ReadingArticleDetail | null
+  getFeed(feed: PostFeed, viewerId?: number): FeedSnapshot | null
+  saveFeed(feed: PostFeed, viewerId: number | undefined, snapshot: FeedSnapshot): void
+  getPost(id: number, viewerId?: number): Detail | null
+  savePost(detail: Detail, viewerId?: number): void
+  removePost(id: number, viewerId?: number): void
+  registerPost(article: Article): void
   getProgress(id: string): ReadingProgress | null
   listWords(): VocabularyWord[]
   hasWord(word: string): boolean
