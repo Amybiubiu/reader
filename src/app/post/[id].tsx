@@ -17,6 +17,8 @@ import { ArticleImageGrid } from '../../components/ArticleImageGrid'
 import { ArticlePhotoStrip } from '../../components/ArticlePhotoStrip'
 import { ArticlePhotoViewer, type ArticlePhotoSelection } from '../../components/ArticlePhotoViewer'
 import { ArticleReaderBody } from '../../components/ArticleReaderBody'
+import { ArticleReadingCelebration } from '../../components/ArticleReadingCelebration'
+import { ArticleReadingProgress } from '../../components/ArticleReadingProgress'
 import { ArticleVocabularyDialog } from '../../components/ArticleVocabularyDialog'
 import { BackButton, backButtonInset, backButtonSize } from '../../components/BackButton'
 import { GlassControlSurface, GlassEdgeBlur, SystemHomeScrollEdge, hasGlassEdgeBlur, hasSoftScrollEdgeStyle } from '../../components/GlassControl'
@@ -389,11 +391,11 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   }, [awaitingEdition, bodyVersion, contentWidth, footerInset, hasBody, headerInset, lineHeight, matchingBody,
     paragraphSpacing, readerScale, readingContentHeight, readingEdition, readingTypography, scrollHeight, sectionFrame, summaryLoading])
   const saveReadingOffset = useCallback((offset: number) => {
-    if (!canRead || !readingLayout || !store) return
+    if (!canRead || !hasBody || !readingLayout || !store) return
     if (commentEntry && offset + headerInset >= readingLayout.bodyTop + readingLayout.bodyHeight) return
     const { position, progress } = postReadingPosition(offset, readingLayout)
     record(position, progress)
-  }, [canRead, commentEntry, headerInset, readingLayout, record, store])
+  }, [canRead, commentEntry, hasBody, headerInset, readingLayout, record, store])
   useEffect(() => {
     if (!readingLayout || !canRead || (!reading.data && !wordRoute) || initialReadingPosition.current
       || (commentEntry && !readerDragged.current)
@@ -1296,16 +1298,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       accessibilityElementsHidden={composer || !browserSheet.full} importantForAccessibility={composer || !browserSheet.full ? 'no-hide-descendants' : 'auto'}
       style={[styles.bottom, { bottom: footerBottom, marginLeft: left, marginRight: right }]}>
       <View pointerEvents="box-none" style={styles.footerRow}>
-        <Pressable testID="article-write-comment" accessibilityRole="button" accessibilityLabel={t('写评论', 'Write a comment')}
-          onPress={() => openComposer()} style={styles.commentPill}>
-          {({ pressed }) => <>
-            {actionSurface(pressed)}
-            <Text numberOfLines={1} maxFontSizeMultiplier={1.6}
-              style={[styles.commentLabel, { color: placeholderInk }, pressed && styles.fadePressed]}>
-            {t('写评论', 'Write a comment')}
-            </Text>
-          </>}
-        </Pressable>
+        <ArticleReadingProgress percent={checkpoint.percent} surface={actionSurface}
+          onPress={store ? openReadingProgress : undefined} />
         <Pressable testID="article-like" accessibilityRole="button" accessibilityLabel={article.liked ? t('取消赞', 'Unlike') : t('赞', 'Like')}
           accessibilityState={{ selected: !!article.liked }} accessibilityValue={likeCount ? { text: likeCount } : undefined}
           onPress={() => { reactLike(!article.liked) }} style={styles.footerButton}>
@@ -1375,6 +1369,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   {lookup && <ArticleVocabularyDialog word={lookup.word} meaning={lookup.meaning}
     collected={lookup.collected} failed={lookupFailed} onClose={() => setLookup(undefined)}
     onSave={saveVocabulary} onRemove={removeVocabulary} />}
+  {focused && checkpoint.completion && <ArticleReadingCelebration completion={checkpoint.completion}
+    bottom={footerBottom + actionHeight + 12} onDone={checkpoint.dismissCompletion} />}
   </Page>
 }
 
@@ -1419,8 +1415,6 @@ const styles = StyleSheet.create({
   footerBlur: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   bottom: { position: 'absolute', left: 0, right: 0, alignItems: 'center', paddingHorizontal: 16 },
   footerRow: { width: '100%', maxWidth: 520, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  commentPill: { flex: 1, minWidth: 0, height: actionHeight, paddingHorizontal: 14, justifyContent: 'center' },
-  commentLabel: { fontSize: 15, fontWeight: '500' },
   footerSurface: { position: 'absolute', top: actionSurfaceInset, bottom: actionSurfaceInset, left: 0, right: 0, borderRadius: actionRadius },
   roundFooterSurface: { left: actionSurfaceInset, right: actionSurfaceInset },
   footerButton: { height: actionHeight, minWidth: 52, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },

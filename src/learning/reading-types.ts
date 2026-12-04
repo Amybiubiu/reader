@@ -27,6 +27,8 @@ export type ReadingCheckpoint = {
   updatedAt: number
 }
 
+export type ReadingCompletion = { streak: number }
+
 export type NewVocabularyWord = {
   word: string
   meaning: string
@@ -53,5 +55,5 @@ export type ReadingStore = {
   listWords(): VocabularyWord[]
   saveWord(operationId: string, word: NewVocabularyWord): void
   deleteWord(operationId: string, normalizedWord: string): void
-  saveCheckpoint(checkpoint: ReadingCheckpoint): void
+  saveCheckpoint(checkpoint: ReadingCheckpoint): ReadingCompletion | undefined
 }

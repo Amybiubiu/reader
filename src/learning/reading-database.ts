@@ -2,11 +2,11 @@ import type { SQLiteDatabase } from 'expo-sqlite'
 import type { Article, Detail } from '../lib/api'
 import { offlineTodayDetails, offlineTodayItems } from './offline-seed'
 import { normalizeVocabularyWord, postReadingId, type FeedSnapshot } from './post-reading'
-import type { ReadingProgress, ReadingStore, VocabularyWord } from './reading-types'
-import { learningSchema, offlinePostSchema } from './schema'
+import type { ReadingCompletion, ReadingProgress, ReadingStore, VocabularyWord } from './reading-types'
+import { learningSchema, offlinePostSchema, readingCheckinSchema } from './schema'
 
 const localReader = 'device-reader'
-const schemaVersion = 2
+const schemaVersion = 3
 const seedViewer = 'bundled'
 
 const viewerKey = (viewerId?: number) => viewerId == null ? 'guest' : `user:${viewerId}`
@@ -32,7 +32,7 @@ type WordRow = Omit<VocabularyWord, 'sourceOffsetY' | 'edition'> & {
   sourceOffsetY: number | null
   edition: VocabularyWord['edition'] | null
 }
-type CheckpointEvent = { revision: number; elapsedMs: number }
+type CheckpointEvent = { revision: number; elapsedMs: number; finished?: boolean }
 
 const progressColumns = `
   p.offset_y AS offsetY, p.paragraph, p.fraction, p.layout_key AS layoutKey,
@@ -54,16 +54,19 @@ export async function initializeReadingDatabase(db: ReadingDatabase) {
         VALUES (?, ?, '', 'disabled') ON CONFLICT(id) DO NOTHING
       `, localReader, '@device-reader')
     }
-    await db.execAsync(offlinePostSchema)
-    await db.runAsync(feedCacheSql, seedViewer, 'today', JSON.stringify({
-      items: offlineTodayItems,
-      filteringPending: false,
-    } satisfies FeedSnapshot))
-    for (const detail of offlineTodayDetails) {
-      const { article } = detail
-      await db.runAsync(registerArticleSql, postReadingId(article.articleId), article.title ?? '')
-      await db.runAsync(postCacheSql, seedViewer, article.articleId, JSON.stringify(detail))
+    if ((version?.user_version ?? 0) < 2) {
+      await db.execAsync(offlinePostSchema)
+      await db.runAsync(feedCacheSql, seedViewer, 'today', JSON.stringify({
+        items: offlineTodayItems,
+        filteringPending: false,
+      } satisfies FeedSnapshot))
+      for (const detail of offlineTodayDetails) {
+        const { article } = detail
+        await db.runAsync(registerArticleSql, postReadingId(article.articleId), article.title ?? '')
+        await db.runAsync(postCacheSql, seedViewer, article.articleId, JSON.stringify(detail))
+      }
     }
+    await db.execAsync(readingCheckinSchema)
     await db.execAsync(`PRAGMA user_version = ${schemaVersion}`)
   })
 }
@@ -71,6 +74,24 @@ export async function initializeReadingDatabase(db: ReadingDatabase) {
 function readingProgress(row: ProgressRow): ReadingProgress {
   const { offsetY, paragraph, fraction, layoutKey, maxProgress, durationMs, finished, updatedAt } = row
   return { location: { offsetY, paragraph, fraction, layoutKey }, maxProgress, durationMs, finished: finished === 1, updatedAt }
+}
+
+function recordReadingDay(db: ReadingDatabase, timestamp: number): ReadingCompletion {
+  const date = new Date(timestamp)
+  const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map((part, index) => String(part).padStart(index === 0 ? 4 : 2, '0')).join('-')
+  const added = db.runSync('INSERT INTO reading_checkins (day) VALUES (?) ON CONFLICT(day) DO NOTHING', day)
+  if (!added.changes) return { streak: 0 }
+  const days = db.getFirstSync<{ streak: number }>(`
+    WITH RECURSIVE consecutive(day, streak) AS (
+      SELECT ?, 1
+      UNION ALL
+      SELECT checkin.day, consecutive.streak + 1
+      FROM consecutive JOIN reading_checkins checkin ON checkin.day = date(consecutive.day, '-1 day')
+    )
+    SELECT MAX(streak) AS streak FROM consecutive
+  `, day)
+  return { streak: days?.streak ?? 1 }
 }
 
 export function createReadingStore(db: ReadingDatabase): ReadingStore {
@@ -185,10 +206,14 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
       const { articleId, sessionId, revision, location, progress, finished, updatedAt } = checkpoint
       const { offsetY, paragraph, fraction, layoutKey } = location
       const eventId = `reading:${JSON.stringify([articleId, sessionId])}`
+      let completion: ReadingCompletion | undefined
       write(() => {
         const event = db.getFirstSync<{ params: string }>('SELECT params FROM learning_events WHERE event_id = ?', eventId)
         const previous: CheckpointEvent | undefined = event ? JSON.parse(event.params) : undefined
         if (previous && revision <= previous.revision) return
+        const newlyFinished = finished && !previous?.finished && db.getFirstSync<{ finished: number }>(
+          'SELECT finished FROM learning_progress WHERE user_id = ? AND article_id = ?', localReader, articleId,
+        )?.finished !== 1
 
         const previousElapsed = previous?.elapsedMs ?? 0
         const elapsedMs = Math.max(previousElapsed, Math.round(checkpoint.elapsedMs))
@@ -209,13 +234,15 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
         `, localReader, articleId, offsetY, paragraph, fraction, layoutKey, finished ? 1 : progress,
         elapsedMs - previousElapsed, finished ? 1 : 0, updatedAt)
 
+        if (newlyFinished) completion = recordReadingDay(db, updatedAt)
         // One row per reading session is both the local event queue and the applied revision record.
         db.runSync(`
           INSERT INTO learning_events (event_id, user_id, session_id, name, article_id, ts, params)
           VALUES (?, ?, ?, 'reading_checkpoint', ?, ?, ?)
           ON CONFLICT(event_id) DO UPDATE SET ts = excluded.ts, params = excluded.params
-        `, eventId, localReader, sessionId, articleId, updatedAt, JSON.stringify({ revision, elapsedMs, location, progress, finished }))
+        `, eventId, localReader, sessionId, articleId, updatedAt, JSON.stringify({ revision, elapsedMs, location, progress, finished, completion }))
       })
+      return completion
     },
   }
 }

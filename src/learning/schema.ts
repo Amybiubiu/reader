@@ -76,3 +76,9 @@ CREATE TABLE reading_post_cache (
 ALTER TABLE learning_words ADD COLUMN source_offset_y REAL;
 ALTER TABLE learning_words ADD COLUMN source_edition TEXT CHECK (source_edition IN ('original', 'translated'));
 `
+
+export const readingCheckinSchema = `
+CREATE TABLE reading_checkins (
+  day TEXT PRIMARY KEY NOT NULL
+);
+`

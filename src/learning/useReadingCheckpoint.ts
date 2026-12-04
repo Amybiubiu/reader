@@ -2,13 +2,16 @@ import { randomUUID } from 'expo-crypto'
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
-import type { ReadingLocation, ReadingProgress, ReadingStore } from './reading-types'
+import type { ReadingCompletion, ReadingLocation, ReadingProgress, ReadingStore } from './reading-types'
 
 type Position = { location: ReadingLocation; progress: number }
+const completionReadingMs = 2000
 
 export function useReadingCheckpoint(articleId: string, store: ReadingStore | undefined, initialProgress: ReadingProgress | null, reading = true) {
   const session = useRef<string>(undefined)
   const [failed, setFailed] = useState(false)
+  const [livePercent, setLivePercent] = useState<number>()
+  const [completion, setCompletion] = useState<ReadingCompletion>()
   const position = useRef<Position>(undefined)
   const saved = useRef<{ position: Position; elapsedMs: number; updatedAt: number }>(undefined)
   const revision = useRef(0)
@@ -24,18 +27,24 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore | un
     const elapsedMs = Math.floor(elapsed.current + (startedAt.current === null ? 0 : performance.now() - startedAt.current))
     if (saved.current?.position === current && saved.current.elapsedMs === elapsedMs) return
     const updatedAt = Math.max(Date.now(), (saved.current?.updatedAt ?? initialProgress?.updatedAt ?? 0) + 1)
+    // A short article can fit in the first viewport. Give the reader time before marking it complete.
+    const finished = current.progress === 1 && (!!initialProgress?.finished
+      || (initialProgress?.durationMs ?? 0) + elapsedMs >= completionReadingMs)
+    const persistedProgress = finished ? 1 : Math.min(current.progress, 0.99)
     try {
-      store.saveCheckpoint({
-        articleId, sessionId: session.current ??= randomUUID(), revision: ++revision.current, location: current.location, progress: current.progress,
-        elapsedMs, finished: current.progress === 1, updatedAt,
+      const completed = store.saveCheckpoint({
+        articleId, sessionId: session.current ??= randomUUID(), revision: ++revision.current, location: current.location,
+        progress: persistedProgress, elapsedMs, finished, updatedAt,
       })
       saved.current = { position: current, elapsedMs, updatedAt }
+      setLivePercent(Math.floor(persistedProgress * 100))
+      if (completed) setCompletion(completed)
       setFailed(false)
     } catch {
       // Keep the latest position and cumulative time for the next checkpoint.
       setFailed(true)
     }
-  }, [articleId, initialProgress?.updatedAt, store])
+  }, [articleId, initialProgress?.durationMs, initialProgress?.finished, initialProgress?.updatedAt, store])
 
   const start = useCallback(() => {
     if (readingNow.current && focused.current && AppState.currentState === 'active' && position.current && startedAt.current === null) {
@@ -91,6 +100,10 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore | un
   }, [flush, initialProgress, start])
 
   const currentLocation = useCallback(() => position.current?.location ?? initialProgress?.location, [initialProgress])
+  const dismissCompletion = useCallback(() => setCompletion(undefined), [])
 
-  return { currentLocation, failed, flush, record }
+  return {
+    currentLocation, failed, flush, record, completion, dismissCompletion,
+    percent: livePercent ?? Math.floor((initialProgress?.maxProgress ?? 0) * 100),
+  }
 }
