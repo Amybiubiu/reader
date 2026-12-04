@@ -280,11 +280,11 @@ struct ReedTabItem: Record, Identifiable {
   @Field var symbol = ""
 }
 
-private let compactTabVerticalScale: CGFloat = 0.86
+// Match the separate publish circle to the untransformed compact UIKit platter.
+private let tabDockControlSize: CGFloat = 62
 
 @MainActor
 private final class ReedTabBarState: ObservableObject {
-  @Published var showTitles = false
   @Published var publishTitle = ""
   @Published var ink = UIColor.label
 }
@@ -295,7 +295,7 @@ final class ReedSwiftUITabBarView: ExpoView {
 
   private let state = ReedTabBarState()
   private let actionSpace: CGFloat = 75
-  private let buttonSize: CGFloat = 65
+  private let buttonSize = tabDockControlSize
   private let compactPlatterWidth: CGFloat = 274
   private var tabsHost: UIViewController?
   private var publishHost: UIViewController?
@@ -304,11 +304,7 @@ final class ReedSwiftUITabBarView: ExpoView {
   }
   var items: [ReedTabItem] = [] { didSet { updateTabs() } }
   var selectedRoute = "index" { didSet { updateTabs() } }
-  var showTitles = false { didSet {
-    state.showTitles = showTitles
-    updateTabs()
-    setNeedsLayout()
-  } }
+  var showTitles = false { didSet { updateTabs() } }
   var publishTitle = "" { didSet { state.publishTitle = publishTitle } }
   var dark = false { didSet {
     tabsHost?.overrideUserInterfaceStyle = dark ? .dark : .light
@@ -375,15 +371,8 @@ final class ReedSwiftUITabBarView: ExpoView {
   override func layoutSubviews() {
     super.layoutSubviews()
     attachHosts()
-    if let tabsView = tabsHost?.view {
-      let tabsFrame = CGRect(x: -actionSpace, y: 0, width: bounds.width + actionSpace, height: bounds.height)
-      let verticalScale = showTitles ? 1 : compactTabVerticalScale
-      // Keep the system drag interaction and center the shorter platter on the publish button.
-      tabsView.bounds = CGRect(origin: .zero, size: tabsFrame.size)
-      tabsView.center = CGPoint(x: tabsFrame.midX,
-        y: tabsFrame.midY + (dockCenterY - tabsFrame.midY) * (1 - verticalScale))
-      tabsView.transform = CGAffineTransform(scaleX: 1, y: verticalScale)
-    }
+    // Let UIKit lay out the platter and selection indicator at their natural height.
+    tabsHost?.view.frame = CGRect(x: -actionSpace, y: 0, width: bounds.width + actionSpace, height: bounds.height)
     let trailingInset = max(12, (bounds.width - actionSpace - compactPlatterWidth) / 2)
     publishHost?.view.frame = CGRect(x: bounds.width - buttonSize - trailingInset,
       y: dockCenterY - buttonSize / 2, width: buttonSize, height: buttonSize)
@@ -464,10 +453,11 @@ private struct ReedSystemPublishButton: View {
         }
       }
       .foregroundStyle(Color(uiColor: state.ink))
-      .frame(width: state.showTitles ? 36 : 32, height: state.showTitles ? 40 : 32)
+      .frame(width: tabDockControlSize, height: tabDockControlSize)
+      .contentShape(Circle())
     }
-    .buttonStyle(.glass)
-    .buttonBorderShape(.circle)
+    .buttonStyle(.plain)
+    .glassEffect(.regular.interactive(), in: Circle())
     .accessibilityLabel(state.publishTitle)
     .accessibilityIdentifier("reader-publish")
   }
@@ -488,15 +478,28 @@ private enum ReedNavigationGlyph {
 
   static var add: UIImage? { images["plus"] }
 
-  private static let compactTabImages = images.filter { $0.key != "plus" }.mapValues { image in
-    // Compensate for the platter transform, keeping the tab glyphs at their original size.
-    let size = CGSize(width: image.size.width, height: image.size.height / compactTabVerticalScale)
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = image.scale
-    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-      image.draw(in: CGRect(origin: .zero, size: size))
-    }.withRenderingMode(.alwaysTemplate)
-  }
+  // Visible height of the 3× artwork in its 72-pixel canvas. Each tab uses the plus as the size reference.
+  private static let publishGlyphInkHeight: CGFloat = 54
+  private static let tabGlyphInkHeights: [String: CGFloat] = [
+    "home": 55, "home-fill": 55, "compass": 60, "compass-fill": 60,
+    "bell": 54, "bell-fill": 54,
+  ]
+  private static let compactTabImages: [String: UIImage] = {
+    Dictionary(uniqueKeysWithValues: images.compactMap { name, image -> (String, UIImage)? in
+      guard let inkHeight = tabGlyphInkHeights[name] else { return nil }
+      let opticalScale = publishGlyphInkHeight / inkHeight
+      let canvas = image.size
+      let width = canvas.width * opticalScale
+      let height = canvas.height * opticalScale
+      let rect = CGRect(x: (canvas.width - width) / 2, y: (canvas.height - height) / 2, width: width, height: height)
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = image.scale
+      let scaled = UIGraphicsImageRenderer(size: canvas, format: format).image { _ in
+        image.draw(in: rect)
+      }.withRenderingMode(.alwaysTemplate)
+      return (name, scaled)
+    })
+  }()
 
   private static let images: [String: UIImage] = {
     guard let bundleURL = Bundle.main.url(forResource: "ReedKubaiIcons", withExtension: "bundle"),

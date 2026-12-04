@@ -21,7 +21,7 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ dai
   const { t, formatNumber } = useI18n()
   const { dark } = usePalette()
   const { width } = useWindowDimensions()
-  const { bottom } = useSafeAreaInsets()
+  const { left, right } = useSafeAreaInsets()
   const ink = dark ? '#fff' : '#111'
   const secondary = dark ? '#b8b8b8' : '#595959'
   const ringTrack = dark ? '#fff4' : '#0003'
@@ -57,7 +57,8 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ dai
   }
   const playCelebration = () => setReplay(++replayCount.current)
   const dismissReplay = useCallback(() => setReplay((current) => current === replay ? undefined : current), [replay])
-  const cardWidth = Math.min(width - 32, 272)
+  const cardMargin = 16
+  const cardWidth = Math.min(width - left - right - cardMargin * 2, 272)
 
   return <>
     <Pressable ref={control} testID="article-reading-progress" accessibilityRole="button" style={style}
@@ -95,7 +96,7 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ dai
         style={{ position: 'absolute', left: anchor.x, top: anchor.y, width: anchor.width, height: anchor.height }} />}
       <View testID="article-reading-goal-menu" accessibilityViewIsModal style={[styles.card, {
         top: anchor.y + anchor.height + 6,
-        right: Math.max(12, Math.min(width - anchor.x - anchor.width, width - cardWidth - 12)),
+        right: right + cardMargin,
         width: cardWidth, backgroundColor: dark ? '#222' : '#fff', borderColor: dark ? '#ffffff26' : '#0002',
       }]}>
         <View style={styles.heading}>
@@ -116,8 +117,7 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ dai
           <Text style={[styles.metric, { color: secondary }]}>{articlePercentage} · {duration}</Text>
         </View>
       </View>
-      {goalReached && replay !== undefined && <ArticleReadingCelebration key={replay}
-        bottom={bottom + 14} onDone={dismissReplay} />}
+      {goalReached && replay !== undefined && <ArticleReadingCelebration key={replay} onDone={dismissReplay} />}
     </Modal>}
   </>
 })

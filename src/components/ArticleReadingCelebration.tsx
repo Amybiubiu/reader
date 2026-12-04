@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import { StyleSheet, View } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { WebView } from 'react-native-webview'
 import type { ReadingCompletion } from '../learning/reading-types'
 import { useI18n } from '../lib/i18n'
@@ -37,13 +38,13 @@ function celebrationSource() {
   return cachedSource
 }
 
-export function ArticleReadingCelebration({ completion, bottom, onDone }: {
+export function ArticleReadingCelebration({ completion, onDone }: {
   completion?: ReadingCompletion
-  bottom: number
   onDone: () => void
 }) {
   const { t, formatNumber } = useI18n()
   const p = usePalette()
+  const { top, bottom } = useSafeAreaInsets()
   const reduceMotion = useReduceMotion()
   const source = useMemo(() => reduceMotion ? undefined : celebrationSource(), [reduceMotion])
   useEffect(() => {
@@ -61,11 +62,11 @@ export function ArticleReadingCelebration({ completion, bottom, onDone }: {
         onShouldStartLoadWithRequest={({ url }) => url === 'about:blank'}
         onMessage={({ nativeEvent }) => { if (nativeEvent.data === 'complete') onDone() }} />
     </View>}
-    <View style={[styles.captionPosition, { bottom }]}>
+    <View style={[styles.captionPosition, { paddingTop: top, paddingBottom: bottom + 24 }]}>
       <View style={[styles.caption, { backgroundColor: p.raised, borderColor: p.border }]}>
         <GlassControlSurface radius={20} interactive={false} />
         <ReedGlyph name="check" color={p.green} size={16} />
-        <View>
+        <View style={styles.captionText}>
           <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[styles.label, { color: p.foreground }]}>{title}</Text>
           {!!streak && <Text style={[styles.streak, { color: p.secondary }]}>{streak}</Text>}
         </View>
@@ -77,9 +78,10 @@ export function ArticleReadingCelebration({ completion, bottom, onDone }: {
 const styles = StyleSheet.create({
   overlay: { ...StyleSheet.absoluteFillObject },
   player: { flex: 1, backgroundColor: 'transparent' },
-  captionPosition: { position: 'absolute', left: 16, right: 16, alignItems: 'center' },
+  captionPosition: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   caption: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 9, paddingHorizontal: 14,
     borderWidth: StyleSheet.hairlineWidth, borderRadius: 20 },
+  captionText: { flexShrink: 1 },
   label: { fontSize: 14, fontWeight: '600' },
   streak: { fontSize: 12, marginTop: 3 },
 })

@@ -14,7 +14,7 @@ const icons: Record<string, { idle: ReedGlyphName; active: ReedGlyphName; legacy
 }
 
 const barHeight = 44
-const nativeBarHostHeight = 72
+const nativeBarHostHeight = 82
 const materialModule = Platform.OS === 'ios'
   ? requireOptionalNativeModule<{ supportsSwiftUITabs?: boolean; supportsCompactSwiftUITabs?: boolean }>('ReedProfileMaterial') : null
 const nativeBarClearance = materialModule?.supportsCompactSwiftUITabs ? 54 : 60
@@ -32,7 +32,7 @@ const SwiftUITabBar = materialModule?.supportsSwiftUITabs
 
 export function useReaderTabBarInset() {
   const { bottom } = useSafeAreaInsets()
-  return SwiftUITabBar ? nativeBarClearance + bottom : 0
+  return SwiftUITabBar ? Math.max(nativeBarHostHeight, nativeBarClearance + bottom) : 0
 }
 
 export function ReedTabBar({ state, descriptors, navigation }: BottomTabBarProps) {

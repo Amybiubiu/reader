@@ -346,10 +346,10 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
 
   const vocabularyAction = hasVocabulary && ready && !isBlocked && <Pressable testID="profile-vocabulary"
     accessibilityRole="button" onPress={() => router.push('/vocabulary')}
-    style={({ pressed }) => [styles.vocabularyAction, pressed && styles.pressed]}>
+    style={({ pressed }) => [styles.vocabularyAction, { backgroundColor: p.raised, borderColor: p.border },
+      pressed && styles.pressed]}>
     <Icon name="book-outline" size={18} color={p.foreground} />
     <Text style={styles.vocabularyLabel}>{t('生词本', 'Vocabulary')}</Text>
-    <Icon name="chevron-forward" size={14} color={p.secondary} />
   </Pressable>
 
   if (guest) {
@@ -798,8 +798,9 @@ const styles = StyleSheet.create({
   editSurface: { minHeight: 30, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 5,
     borderRadius: 16, borderWidth: StyleSheet.hairlineWidth },
   editLabel: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
-  vocabularyAction: { alignSelf: 'flex-start', minHeight: 44, marginTop: 6, flexDirection: 'row',
-    alignItems: 'center', gap: 8, paddingRight: 12 },
+  vocabularyAction: { alignSelf: 'flex-start', minHeight: 44, marginTop: 12, marginBottom: 4, flexDirection: 'row',
+    alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 8,
+    borderRadius: 14, borderWidth: 1 },
   vocabularyLabel: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
   name: { fontSize: 18, lineHeight: 23.4, fontWeight: '600' },
   description: { fontSize: 15, lineHeight: 22 },

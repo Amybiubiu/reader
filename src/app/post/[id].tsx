@@ -1453,7 +1453,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       }
     }} />}
   {focused && checkpoint.completion && <ArticleReadingCelebration completion={checkpoint.completion}
-    bottom={footerBottom + actionHeight + 12} onDone={dismissCompletion} />}
+    onDone={dismissCompletion} />}
   </Page>
 }
 
