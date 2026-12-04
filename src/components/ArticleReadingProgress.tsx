@@ -118,7 +118,7 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ dai
           <Text style={[styles.metric, { color: secondary }]}>{articlePercentage} · {duration}</Text>
         </View>
       </View>
-      {goalReached && replay !== undefined && <ArticleReadingCelebration key={replay} onDone={dismissReplay} />}
+      {goalReached && replay !== undefined && <ArticleReadingCelebration key={replay} celebration={{ kind: 'daily' }} onDone={dismissReplay} />}
     </Modal>}
   </>
 })

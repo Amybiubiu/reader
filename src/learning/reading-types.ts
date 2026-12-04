@@ -31,6 +31,12 @@ export type ReadingCheckpoint = {
 }
 
 export type ReadingCompletion = { streak: number }
+export type ReadingCelebration = { kind: 'article' } | { kind: 'daily'; streak?: number }
+export type ReadingCheckpointResult = {
+  articleFinished?: boolean
+  daily?: DailyReadingProgress
+  completion?: ReadingCompletion
+}
 
 export type NewVocabularyWord = {
   word: string
@@ -80,5 +86,5 @@ export type ReadingStore = {
   deleteWord(operationId: string, normalizedWord: string): void
   getDailyReadingProgress(): DailyReadingProgress
   clearReadingProgress(): void
-  saveCheckpoint(checkpoint: ReadingCheckpoint): { daily: DailyReadingProgress; completion?: ReadingCompletion } | undefined
+  saveCheckpoint(checkpoint: ReadingCheckpoint): ReadingCheckpointResult | undefined
 }

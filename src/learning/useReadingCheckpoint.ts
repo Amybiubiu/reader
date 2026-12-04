@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import { emptyDailyReading, readingDay } from './reading-goal'
 import { getReadingResetRevision } from './reading-reset'
-import type { ReadingCompletion, ReadingLocation, ReadingProgress, ReadingStore } from './reading-types'
+import type { ReadingCelebration, ReadingLocation, ReadingProgress, ReadingStore } from './reading-types'
 
 type Position = { location: ReadingLocation; progress: number; visible: number }
 const completionReadingMs = 2000
@@ -16,7 +16,7 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore | un
   const [livePercent, setLivePercent] = useState<number>()
   const [daily, setDaily] = useState(emptyDailyReading)
   const [durationMs, setDurationMs] = useState<number>()
-  const [completion, setCompletion] = useState<ReadingCompletion>()
+  const [celebration, setCelebration] = useState<ReadingCelebration>()
   const position = useRef<Position>(undefined)
   const saved = useRef<{ position: Position; elapsedMs: number; updatedAt: number }>(undefined)
   const revision = useRef(0)
@@ -55,8 +55,11 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore | un
       saved.current = { position: current, elapsedMs, updatedAt }
       setLivePercent(Math.floor(persistedProgress * 100))
       setDurationMs((initialProgress?.durationMs ?? 0) + elapsedMs)
-      if (result) setDaily(result.daily)
-      if (result?.completion) setCompletion(result.completion)
+      if (result?.daily) setDaily(result.daily)
+      if (focused.current && AppState.currentState === 'active') {
+        if (result?.completion) setCelebration({ kind: 'daily', streak: result.completion.streak })
+        else if (result?.articleFinished) setCelebration((current) => current ?? { kind: 'article' })
+      }
       setFailed(false)
     } catch {
       // Keep the latest position and cumulative time for the next checkpoint.
@@ -120,10 +123,10 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore | un
   }, [flush, initialProgress, start])
 
   const currentLocation = useCallback(() => position.current?.location ?? initialProgress?.location, [initialProgress])
-  const dismissCompletion = useCallback(() => setCompletion(undefined), [])
+  const dismissCompletion = useCallback(() => setCelebration(undefined), [])
 
   return {
-    currentLocation, failed, flush, record, completion, dismissCompletion, daily,
+    currentLocation, failed, flush, record, celebration, dismissCompletion, daily,
     durationMs: durationMs ?? initialProgress?.durationMs ?? 0,
     percent: livePercent ?? Math.floor((initialProgress?.maxProgress ?? 0) * 100),
   }

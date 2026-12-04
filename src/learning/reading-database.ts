@@ -3,7 +3,7 @@ import { DomUtils, parseDocument } from 'htmlparser2'
 import type { Article, Detail } from '../lib/api'
 import { offlineTodayDetails, offlineTodayItems } from './offline-seed'
 import { articleIdForReadingId, normalizeVocabularyWord, postReadingId, type FeedSnapshot } from './post-reading'
-import type { ReadingCompletion, ReadingProgress, ReadingStore, VocabularySentence, VocabularyTerm, VocabularyWord } from './reading-types'
+import type { ReadingCheckpointResult, ReadingCompletion, ReadingProgress, ReadingStore, VocabularySentence, VocabularyTerm, VocabularyWord } from './reading-types'
 import { dailyArticleGoal, dailyWordGoal, readingDay, type DailyReadingProgress } from './reading-goal'
 import { getReadingResetRevision, notifyReadingReset } from './reading-reset'
 import { learningSchema, offlinePostSchema, readingCheckinSchema, readingDailyGoalSchema, vocabularySelectionSchema } from './schema'
@@ -36,7 +36,7 @@ type WordRow = Omit<VocabularyWord, 'sourceOffsetY' | 'edition'> & {
   sourceOffsetY: number | null
   edition: VocabularyWord['edition'] | null
 }
-type CheckpointEvent = { revision: number; elapsedMs: number }
+type CheckpointEvent = { revision: number; elapsedMs: number; finished?: boolean }
 
 const progressColumns = `
   p.offset_y AS offsetY, p.paragraph, p.fraction, p.layout_key AS layoutKey,
@@ -322,11 +322,15 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
       const { articleId, sessionId, revision, location, progress, finished, updatedAt, daily } = checkpoint
       const { offsetY, paragraph, fraction, layoutKey } = location
       const eventId = `reading:${JSON.stringify([articleId, sessionId])}`
-      let result: { daily: DailyReadingProgress; completion?: ReadingCompletion } | undefined
+      let result: ReadingCheckpointResult | undefined
       write(() => {
         const event = db.getFirstSync<{ params: string }>('SELECT params FROM learning_events WHERE event_id = ?', eventId)
         const previous: CheckpointEvent | undefined = event ? JSON.parse(event.params) : undefined
         if (previous && revision <= previous.revision) return
+        const articleFinished = finished && !previous?.finished && !db.getFirstSync(
+          'SELECT 1 FROM learning_progress WHERE user_id = ? AND article_id = ? AND finished = 1', localReader, articleId,
+        )
+        if (articleFinished) result = { articleFinished: true }
         const previousElapsed = previous?.elapsedMs ?? 0
         const elapsedMs = Math.max(previousElapsed, Math.round(checkpoint.elapsedMs))
         const recent = 'excluded.updated_at >= learning_progress.updated_at'
@@ -361,7 +365,7 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
             const totals = dailyReadingProgress(db, day)
             const completion = !totals.checkedIn && (totals.articles >= dailyArticleGoal || totals.words >= dailyWordGoal)
               ? recordReadingDay(db, day) : undefined
-            result = { daily: completion ? { ...totals, checkedIn: true } : totals, completion }
+            result = { ...result, daily: completion ? { ...totals, checkedIn: true } : totals, completion }
           }
         }
         // One row per reading session is both the local event queue and the applied revision record.

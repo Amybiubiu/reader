@@ -1455,7 +1455,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         openVocabularySheet(request.word && translation ? { ...request, meaning: translation } : { ...request, translation })
       }
     }} />}
-  {focused && checkpoint.completion && <ArticleReadingCelebration completion={checkpoint.completion}
+  {focused && checkpoint.celebration && <ArticleReadingCelebration celebration={checkpoint.celebration}
     onDone={dismissCompletion} />}
   </Page>
 }

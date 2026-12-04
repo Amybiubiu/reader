@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { WebView } from 'react-native-webview'
-import type { ReadingCompletion } from '../learning/reading-types'
+import type { ReadingCelebration } from '../learning/reading-types'
 import { useI18n } from '../lib/i18n'
 import { usePalette } from '../lib/state'
 import { useReduceMotion } from './AnchoredMenu'
@@ -38,8 +38,8 @@ function celebrationSource() {
   return cachedSource
 }
 
-export function ArticleReadingCelebration({ completion, onDone }: {
-  completion?: ReadingCompletion
+export function ArticleReadingCelebration({ celebration, onDone }: {
+  celebration: ReadingCelebration
   onDone: () => void
 }) {
   const { t, formatNumber } = useI18n()
@@ -51,9 +51,11 @@ export function ArticleReadingCelebration({ completion, onDone }: {
     const timeout = setTimeout(onDone, reduceMotion ? 1800 : 5800)
     return () => clearTimeout(timeout)
   }, [onDone, reduceMotion])
-  const days = formatNumber(completion?.streak ?? 0)
-  const title = t('今天阅读计划已完成', 'Today’s reading plan is complete')
-  const streak = completion && completion.streak > 1 ? t(`连续打卡 ${days} 天`, `${days}-day reading streak`) : undefined
+  const title = celebration.kind === 'article'
+    ? t('阅读完成', 'Reading complete') : t('今天阅读计划已完成', 'Today’s reading plan is complete')
+  const streakDays = celebration.kind === 'daily' ? celebration.streak ?? 0 : 0
+  const days = formatNumber(streakDays)
+  const streak = streakDays > 1 ? t(`连续打卡 ${days} 天`, `${days}-day reading streak`) : undefined
 
   return <View testID="article-reading-celebration" pointerEvents="none" style={styles.overlay}>
     {source && <View testID="article-reading-confetti" style={styles.overlay}
