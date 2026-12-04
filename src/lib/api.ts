@@ -1,4 +1,5 @@
 import { fetch as streamingFetch } from 'expo/fetch'
+import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto'
 import { requireOptionalNativeModule } from 'expo-modules-core'
 import { Platform } from 'react-native'
 import type { AppLocale } from './i18n'
@@ -7,6 +8,7 @@ import * as SecureStore from 'expo-secure-store'
 export const origin = 'https://reeddaily.com'
 const base = (process.env.EXPO_PUBLIC_API_BASE_URL || origin + '/api').replace(/\/$/, '')
 const tokenKey = 'reed.session.' + new URL(base).host.replace(/[^\w.-]/g, '_')
+const viewerKey = tokenKey + '.viewer'
 type Param = string | number | boolean | null | undefined
 type Options = { params?: Record<string, Param>; method?: string; body?: unknown; signal?: AbortSignal; responseType?: 'text' }
 
@@ -112,7 +114,10 @@ let token = web ? Promise.resolve(null) : SecureStore.getItemAsync(tokenKey).cat
 export async function clearSession() {
   token = Promise.resolve(null)
   nativeCookies?.clearSessionCookie(base + currentUserPath)
-  if (!web) await SecureStore.deleteItemAsync(tokenKey)
+  if (!web) {
+    await SecureStore.deleteItemAsync(tokenKey)
+    await SecureStore.deleteItemAsync(viewerKey).catch(() => {})
+  }
 }
 
 export async function api<T>(path: string, options: Options = {}): Promise<T> {
@@ -154,8 +159,38 @@ async function readCurrentUser(session: string | null) {
   }
 }
 
+export async function readCachedSessionUser(): Promise<User | null> {
+  if (web) return null
+  try {
+    const [session, stored] = await Promise.all([token, SecureStore.getItemAsync(viewerKey)])
+    if (!session || !stored) return null
+    const cached = JSON.parse(stored) as { fingerprint: string; user?: User }
+    const fingerprint = await digestStringAsync(CryptoDigestAlgorithm.SHA256, session)
+    return fingerprint === cached.fingerprint && Number.isSafeInteger(cached.user?.userId) &&
+      typeof cached.user?.username === 'string' ? cached.user : null
+  } catch {
+    return null
+  }
+}
+
+async function saveCachedSessionUser(session: string, user: User | null) {
+  try {
+    const fingerprint = await digestStringAsync(CryptoDigestAlgorithm.SHA256, session)
+    if (session !== await token) return
+    if (!user) return await SecureStore.deleteItemAsync(viewerKey)
+    const { userId, username, avatar, userType } = user
+    await SecureStore.setItemAsync(viewerKey, JSON.stringify({ fingerprint, user: { userId, username, avatar, userType } }))
+  } catch {
+    // The live session can still be used when the local viewer snapshot is unavailable.
+  }
+}
+
 export async function getCurrentUser() {
-  return readCurrentUser(await token)
+  const session = await token
+  if (!web && !session) return null
+  const user = await readCurrentUser(session)
+  if (session) await saveCachedSessionUser(session, user)
+  return user
 }
 
 export async function signInWithCode(phone: string, code: string) {
@@ -174,6 +209,7 @@ export async function signInWithCode(phone: string, code: string) {
   if (session) {
     await SecureStore.setItemAsync(tokenKey, session)
     token = Promise.resolve(session)
+    await saveCachedSessionUser(session, current)
   }
   return current
 }

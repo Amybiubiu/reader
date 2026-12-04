@@ -138,7 +138,7 @@ final class ReedNativeMenuView: ExpoView {
   }
 
   private func menuElement(_ item: ReedMenuItem) -> UIMenuElement {
-    let image = item.symbol.flatMap { ReedMenuGlyph.images[$0] }
+    let image = item.symbol.flatMap { ReedMenuGlyph.images[$0] ?? UIImage(systemName: $0) }
     if !item.children.isEmpty {
       return UIMenu(title: item.label, image: image, identifier: UIMenu.Identifier(item.id), children: item.children.map(menuElement))
     }

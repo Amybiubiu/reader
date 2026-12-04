@@ -1,4 +1,6 @@
-import type { LearningArticle } from './articles'
+import type { Article, Detail } from '../lib/api'
+import type { FeedSnapshot, PostFeed } from './post-reading'
+import type { DailyReadingProgress } from './reading-goal'
 
 export type ReadingLocation = {
   offsetY: number
@@ -22,19 +24,12 @@ export type ReadingCheckpoint = {
   location: ReadingLocation
   progress: number
   elapsedMs: number
+  daily?: { day: string; fromWord: number; toWord: number; finished: boolean }
   finished: boolean
   updatedAt: number
 }
 
-export type ReadingCatalogItem = Omit<LearningArticle, 'paragraphs' | 'glossary'> & {
-  progress: ReadingProgress | null
-}
-
-export type ReadingArticleDetail = {
-  article: LearningArticle
-  previous: Pick<LearningArticle, 'id' | 'title'> | null
-  next: Pick<LearningArticle, 'id' | 'title'> | null
-}
+export type ReadingCompletion = { streak: number }
 
 export type NewVocabularyWord = {
   word: string
@@ -42,6 +37,8 @@ export type NewVocabularyWord = {
   articleId: string
   paragraph: number
   character: number
+  sourceOffsetY?: number
+  edition?: 'original' | 'translated'
 }
 
 export type VocabularyWord = NewVocabularyWord & {
@@ -49,13 +46,36 @@ export type VocabularyWord = NewVocabularyWord & {
   collectedAt: number
 }
 
+export type VocabularyTerm = { text: string; start: number; meaning: string }
+export type NewVocabularySentence = {
+  id: string
+  articleId: string
+  text: string
+  character: number
+  offsetY?: number
+  edition: 'original' | 'translated'
+  term?: VocabularyTerm
+}
+export type VocabularySentence = Omit<NewVocabularySentence, 'term'> & {
+  articleTitle: string
+  collectedAt: number
+  terms: VocabularyTerm[]
+}
+
 export type ReadingStore = {
-  listArticles(): ReadingCatalogItem[]
-  getArticle(id: string): ReadingArticleDetail | null
+  getFeed(feed: PostFeed, viewerId?: number): FeedSnapshot | null
+  saveFeed(feed: PostFeed, viewerId: number | undefined, snapshot: FeedSnapshot): void
+  getPost(id: number, viewerId?: number): Detail | null
+  savePost(detail: Detail, viewerId?: number): void
+  removePost(id: number, viewerId?: number): void
+  registerPost(article: Article): void
   getProgress(id: string): ReadingProgress | null
   listWords(): VocabularyWord[]
-  hasWord(word: string): boolean
+  listVocabularySentences(): VocabularySentence[]
+  saveVocabularySentences(operationId: string, sentences: readonly NewVocabularySentence[]): void
+  deleteVocabularySentences(operationId: string, ids: readonly string[]): void
   saveWord(operationId: string, word: NewVocabularyWord): void
   deleteWord(operationId: string, normalizedWord: string): void
-  saveCheckpoint(checkpoint: ReadingCheckpoint): void
+  getDailyReadingProgress(): DailyReadingProgress
+  saveCheckpoint(checkpoint: ReadingCheckpoint): { daily: DailyReadingProgress; completion?: ReadingCompletion } | undefined
 }

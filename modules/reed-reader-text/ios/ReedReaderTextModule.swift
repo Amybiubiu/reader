@@ -15,6 +15,11 @@ struct ReaderTextDocument: Record {
   @Field var selectable = true
 }
 
+struct ReaderWordAnchor: Record {
+  @Field var word = ""
+  @Field var character = 0
+}
+
 public final class ReedReaderTextModule: Module {
   private lazy var pullRefreshImpact = UIImpactFeedbackGenerator(style: .medium)
 
@@ -23,6 +28,10 @@ public final class ReedReaderTextModule: Module {
     Constant("available") { true }
     Constant("keyboardDockAvailable") { true }
     Constant("supportsReadingFontStyles") { true }
+    Constant("supportsVocabularySelection") {
+      if #available(iOS 16.0, *) { return true }
+      return false
+    }
 
     AsyncFunction("preparePullRefreshFeedback") { [weak self] () -> Void in
       self?.pullRefreshImpact.prepare()
@@ -33,9 +42,18 @@ public final class ReedReaderTextModule: Module {
     }.runOnQueue(.main)
 
     View(ReedReaderTextView.self) {
-      Events("onContentHeightChange", "onArticleDoubleTap")
+      Events("onContentHeightChange", "onArticleDoubleTap", "onVocabularyAction", "onWordAnchorOffset")
       Prop("document") { (view: ReedReaderTextView, document: ReaderTextDocument) in
         view.setDocument(document)
+      }
+      Prop("addVocabularyTitle") { (view: ReedReaderTextView, title: String?) in
+        view.addVocabularyTitle = title
+      }
+      Prop("savedWords") { (view: ReedReaderTextView, words: [String]?) in
+        view.setSavedWords(words ?? [])
+      }
+      Prop("wordAnchor") { (view: ReedReaderTextView, anchor: ReaderWordAnchor?) in
+        view.setWordAnchor(anchor)
       }
     }
 
@@ -92,10 +110,20 @@ private final class SelectableReaderTextView: UITextView {
   }
 }
 
-final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
+final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextViewDelegate {
   let onContentHeightChange = EventDispatcher()
   let onArticleDoubleTap = EventDispatcher()
+  let onVocabularyAction = EventDispatcher()
+  let onWordAnchorOffset = EventDispatcher()
+  var addVocabularyTitle: String?
   private let reader: SelectableReaderTextView
+  private let wordHighlight = CAShapeLayer()
+  private let wordPattern = try? NSRegularExpression(pattern: #"^[A-Za-z]+(?:['’‑-][A-Za-z]+)*$"#)
+  private let wordTokens = try? NSRegularExpression(pattern: #"[\p{L}\p{M}]+(?:['’‑-][\p{L}\p{M}]+)*"#)
+  private var savedWords = Set<String>()
+  private var savedRanges: [NSRange] = []
+  private var wordAnchor: ReaderWordAnchor?
+  private var lastAnchorOffset: CGFloat?
   private var measuredWidth: CGFloat = 0
   private var measuredHeight: CGFloat = 0
   private var needsMeasurement = true
@@ -123,6 +151,8 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
     reader.textContainerInset = .zero
     reader.textContainer.lineFragmentPadding = 0
     reader.accessibilityIdentifier = "native-article-text-content"
+    reader.delegate = self
+    layer.addSublayer(wordHighlight)
     addSubview(reader)
 
     doubleTap.numberOfTapsRequired = 2
@@ -136,7 +166,24 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
     doubleTap.isEnabled = document.selectable
     baselineCompensation = max(0, document.size * 0.17)
     reader.attributedText = attributedDocument(document)
+    refreshSavedRanges()
+    lastAnchorOffset = nil
     needsMeasurement = true
+    setNeedsLayout()
+  }
+
+  func setWordAnchor(_ anchor: ReaderWordAnchor?) {
+    guard wordAnchor?.word != anchor?.word || wordAnchor?.character != anchor?.character else { return }
+    wordAnchor = anchor
+    lastAnchorOffset = nil
+    setNeedsLayout()
+  }
+
+  func setSavedWords(_ words: [String]) {
+    let next = Set(words)
+    guard next != savedWords else { return }
+    savedWords = next
+    refreshSavedRanges()
     setNeedsLayout()
   }
 
@@ -152,28 +199,127 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
     super.layoutSubviews()
     guard bounds.width > 0 else { return }
     reader.frame = CGRect(x: 0, y: -baselineCompensation, width: bounds.width, height: bounds.height + baselineCompensation)
-    guard needsMeasurement || measuredWidth != bounds.width else { return }
-    let fit = reader.sizeThatFits(CGSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude))
-    let scale = max(1, traitCollection.displayScale)
-    let height = ceil((fit.height - baselineCompensation) * scale) / scale
-    guard height.isFinite, height > 0 else { return }
-    needsMeasurement = false
-    measuredWidth = bounds.width
-    guard measuredHeight != height else { return }
-    measuredHeight = height
-    onContentHeightChange(["height": height])
+    if needsMeasurement || measuredWidth != bounds.width {
+      let fit = reader.sizeThatFits(CGSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude))
+      let scale = max(1, traitCollection.displayScale)
+      let height = ceil((fit.height - baselineCompensation) * scale) / scale
+      guard height.isFinite, height > 0 else { return }
+      needsMeasurement = false
+      measuredWidth = bounds.width
+      if measuredHeight != height {
+        measuredHeight = height
+        onContentHeightChange(["height": height])
+      }
+    }
+    renderHighlights(savedRanges, on: wordHighlight, color: UIColor.systemYellow.withAlphaComponent(0.30))
+    updateWordAnchor()
+  }
+
+  private func inputRange(_ range: NSRange) -> UITextRange? {
+    guard range.location >= 0, range.length > 0, range.location <= (reader.text ?? "").utf16.count - range.length,
+          let start = reader.position(from: reader.beginningOfDocument, offset: range.location),
+          let end = reader.position(from: start, offset: range.length) else { return nil }
+    return reader.textRange(from: start, to: end)
+  }
+
+  private func wordOffset(for range: UITextRange) -> CGFloat? {
+    let rect = reader.convert(reader.firstRect(for: range), to: self)
+    guard !rect.isEmpty, rect.minY.isFinite else { return nil }
+    return max(0, rect.minY)
+  }
+
+  private func refreshSavedRanges() {
+    let text = reader.text ?? ""
+    let source = text as NSString
+    savedRanges = savedWords.isEmpty ? [] : (wordTokens?.matches(in: text, range: NSRange(location: 0, length: source.length)) ?? [])
+      .map(\.range)
+      .filter { savedWords.contains(normalizedWord(source.substring(with: $0))) }
+    for word in savedWords where wordPattern?.firstMatch(in: word, range: NSRange(word.startIndex..., in: word)) == nil {
+      var remaining = NSRange(location: 0, length: source.length)
+      while remaining.length >= word.utf16.count {
+        let match = source.range(of: word, options: .caseInsensitive, range: remaining)
+        if match.location == NSNotFound { break }
+        if !savedRanges.contains(match) { savedRanges.append(match) }
+        remaining = NSRange(location: NSMaxRange(match), length: source.length - NSMaxRange(match))
+      }
+    }
+  }
+
+  private func renderHighlights(_ ranges: [NSRange], on layer: CAShapeLayer, color: UIColor) {
+    let path = CGMutablePath()
+    if bounds.height > 1 {
+      for range in ranges {
+        guard let selection = inputRange(range) else { continue }
+        for fragment in reader.selectionRects(for: selection) where !fragment.rect.isEmpty {
+          let rect = reader.convert(fragment.rect, to: self)
+          path.addRoundedRect(in: rect, cornerWidth: 4, cornerHeight: 4)
+        }
+      }
+    }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    layer.fillColor = color.cgColor
+    layer.path = path.isEmpty ? nil : path
+    CATransaction.commit()
+  }
+
+  private func updateWordAnchor() {
+    guard bounds.height > 1, let wordAnchor,
+          let range = inputRange(NSRange(location: wordAnchor.character, length: wordAnchor.word.utf16.count)),
+          let text = reader.text(in: range), normalizedWord(text) == normalizedWord(wordAnchor.word),
+          let offset = wordOffset(for: range), lastAnchorOffset != offset else { return }
+    lastAnchorOffset = offset
+    onWordAnchorOffset(["offsetY": offset])
+  }
+
+  private func normalizedWord(_ word: String) -> String {
+    word.precomposedStringWithCanonicalMapping.lowercased().replacingOccurrences(of: "’", with: "'")
+  }
+
+  @available(iOS 16.0, *)
+  func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
+                suggestedActions: [UIMenuElement]) -> UIMenu? {
+    vocabularyMenu(for: range, suggestedActions: suggestedActions)
+  }
+
+  @available(iOS 26.0, *)
+  func textView(_ textView: UITextView, editMenuForTextInRanges ranges: [NSValue],
+                suggestedActions: [UIMenuElement]) -> UIMenu? {
+    guard ranges.count == 1, let range = ranges.first?.rangeValue else { return nil }
+    return vocabularyMenu(for: range, suggestedActions: suggestedActions)
+  }
+
+  @available(iOS 16.0, *)
+  private func vocabularyMenu(for range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+    guard let addVocabularyTitle, range.length <= 8000,
+          let selection = inputRange(range), let text = reader.text(in: selection) else { return nil }
+    let excerpt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !excerpt.isEmpty, excerpt.rangeOfCharacter(from: .alphanumerics) != nil else { return nil }
+    let character = range.location + (text as NSString).range(of: excerpt).location
+    let wordRange = NSRange(location: character, length: excerpt.utf16.count)
+    guard let trimmedRange = inputRange(wordRange), let offset = wordOffset(for: trimmedRange) else { return nil }
+    let source = (reader.text ?? "") as NSString
+    let paragraph = source.paragraphRange(for: wordRange)
+    let contextStart = max(paragraph.location, character - 1200)
+    let contextEnd = min(NSMaxRange(paragraph), NSMaxRange(wordRange) + 1200)
+    let context = source.substring(with: NSRange(location: contextStart, length: contextEnd - contextStart))
+    let action = UIAction(title: addVocabularyTitle, image: UIImage(systemName: "bookmark")) { [weak self] _ in
+      self?.reader.selectedTextRange = nil
+      self?.onVocabularyAction(["word": excerpt, "character": character, "offsetY": offset,
+                                "context": ["text": context, "character": contextStart]])
+    }
+    return UIMenu(children: [action] + suggestedActions)
   }
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    gestureRecognizer !== doubleTap || reader.selectedRange.length == 0
+    gestureRecognizer !== doubleTap || (addVocabularyTitle == nil && reader.selectedRange.length == 0)
   }
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                          shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-    // Keep long-press selection, while a two-tap text recognizer waits for the article gesture.
     guard gestureRecognizer === doubleTap, let textTap = otherGestureRecognizer as? UITapGestureRecognizer,
-          textTap !== doubleTap, textTap.numberOfTapsRequired == 2, let view = textTap.view else { return false }
-    return view === reader || view.isDescendant(of: reader)
+          textTap !== doubleTap, let view = textTap.view, view === reader || view.isDescendant(of: reader) else { return false }
+    return textTap.numberOfTapsRequired == 2
   }
 
   @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {

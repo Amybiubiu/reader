@@ -4,7 +4,9 @@ import { Image } from 'expo-image'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Platform, StyleSheet, View } from 'react-native'
 import { WebView } from 'react-native-webview'
+import { isVocabularySelection, vocabularySelectionLimit, type PostWordHit } from '../learning/post-reading'
 import { escapeArticleHtml, readerUrl } from '../lib/article-body'
+import { articleWordWebScript } from '../lib/article-word-web-script'
 import { useI18n } from '../lib/i18n'
 import { chineseReadingSerifAsset, readingTextStyle, useReadingSerifFallback, type ReadingFontStyle } from '../lib/reading-preferences'
 import { useReduceMotion } from './AnchoredMenu'
@@ -16,6 +18,7 @@ const likeAnimation = require('../../assets/reed/animations/article-like.webp')
 const likeDuration = 1210
 const nativeMeasurementTimeout = 1800
 const webMeasurementTimeout = 6000
+const noSavedWords: readonly string[] = []
 const hanFontRanges = 'U+2E80-2FFF,U+3000-303F,U+3400-9FFF,U+F900-FAFF,U+FF01-FF60,U+FFE0-FFE6,U+20000-323AF'
 
 let songtiData: string | undefined
@@ -53,8 +56,10 @@ function webTypography(fontStyle: ReadingFontStyle, language: string | undefined
     + (light ? '@media (prefers-contrast:more){main{font-weight:400;}}' : '')
 }
 
+export type WebVocabularySelection = { hit: PostWordHit; clear: () => void }
+
 export function ArticleReaderBody({ text, richHtml, fallback, language, color, background, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, size, lineHeight, paragraphSpacing,
-  readerFontStyle, onHeight, onLink, onImage, onDoubleTap }: {
+  readerFontStyle, onHeight, onLink, onImage, onDoubleTap, onVocabularyAction, onWebSelectionChange, savedWords = noSavedWords, wordAnchor, onWordAnchorOffset }: {
   text?: string
   richHtml?: string
   fallback?: ReactNode
@@ -74,11 +79,17 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   onLink?: (url: string) => void
   onImage?: (url: string) => void
   onDoubleTap: () => boolean
+  onVocabularyAction?: (hit: PostWordHit) => void
+  onWebSelectionChange?: (selection: WebVocabularySelection | undefined) => void
+  savedWords?: readonly string[]
+  wordAnchor?: Pick<PostWordHit, 'word' | 'character'>
+  onWordAnchorOffset?: (offsetY: number) => void
 }) {
   const { t } = useI18n()
   const viewImage = t('查看图片', 'View image')
+  const lookupEnabled = !!onVocabularyAction
   const webview = useRef<WebView>(null)
-  const nativeText = !richHtml && canRenderNativeArticleText(readerFontStyle) ? text : undefined
+  const nativeText = !richHtml && canRenderNativeArticleText(readerFontStyle, lookupEnabled || !!wordAnchor) ? text : undefined
   const containsHan = useMemo(() => /\p{Script=Han}/u.test(text ?? richHtml ?? ''), [richHtml, text])
   const needsNativeFont = !!nativeText && readerFontStyle === 'serif' && containsHan
   const nativeFont = useReadingSerifFallback(needsNativeFont)
@@ -114,6 +125,20 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   const applyTypography = useCallback(() => {
     if (typography) webview.current?.injectJavaScript(`window.setReaderTypography?.(${JSON.stringify(typography)});true;`)
   }, [typography])
+  const anchorWord = wordAnchor?.word
+  const anchorCharacter = wordAnchor?.character
+  const applyWordAnchor = useCallback(() => {
+    const anchor = anchorWord && anchorCharacter !== undefined ? { word: anchorWord, character: anchorCharacter } : null
+    webview.current?.injectJavaScript(`window.setReaderWordAnchor?.(${JSON.stringify(anchor)});true;`)
+  }, [anchorCharacter, anchorWord])
+  const applySavedWords = useCallback(() => {
+    webview.current?.injectJavaScript(`window.setReaderSavedWords?.(${JSON.stringify(savedWords)});true;`)
+  }, [savedWords])
+
+  const clearWebSelection = useCallback(() => {
+    webview.current?.injectJavaScript('window.getSelection()?.removeAllRanges();true;')
+  }, [])
+  useEffect(() => () => onWebSelectionChange?.(undefined), [onWebSelectionChange])
 
   const paragraphs = useMemo(() => text?.replace(/\r\n?/g, '\n').trim().split(/\n{2,}/) ?? [], [text])
   const document = useMemo(() => {
@@ -136,6 +161,8 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     overflow-wrap:anywhere;word-break:normal;-webkit-text-size-adjust:100%;color:${ink};}
   main:lang(en){hyphens:auto;}
   main{touch-action:manipulation;}
+  mark.reed-saved-word{color:inherit;border-radius:4px;background-color:rgba(240,186,58,0.36);
+    -webkit-box-decoration-break:clone;box-decoration-break:clone;}
   p{margin:0 0 ${paragraphSpacing}px;hanging-punctuation:allow-end last;}
   main > :last-child,blockquote > :last-child,li > :last-child,figure > :last-child{margin-bottom:0;}
   main > :first-child{margin-top:0;}
@@ -181,9 +208,14 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
 <script nonce="reed-reader">
   const main = document.querySelector('main');
   const send = (kind, value) => window.ReactNativeWebView?.postMessage(JSON.stringify({kind,value}));
+  const lookupEnabled = ${lookupEnabled};
   let canReport = false;
+  const vocabularySelectionLimit = ${vocabularySelectionLimit};
+  ${articleWordWebScript}
   const reportHeight = () => {
-    if (canReport) send('height', Math.max(main.scrollHeight, main.getBoundingClientRect().height));
+    if (!canReport) return;
+    send('height', Math.max(main.scrollHeight, main.getBoundingClientRect().height));
+    reportWordAnchor();
   };
   new ResizeObserver(reportHeight).observe(main);
   addEventListener('load',reportHeight);
@@ -240,6 +272,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     } else firstTap = point;
   },{passive:true});
   main.addEventListener('click',(event) => {
+    if (getSelection()?.isCollapsed === false) return;
     const image = event.target.closest('img');
     const link = event.target.closest('a[href]');
     if (!image && !link) return;
@@ -256,10 +289,16 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     });
   });
 </script></html>` }
-  }, [nativeText, paragraphs, richHtml, language, size, lineHeight, color, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, paragraphSpacing, viewImage])
+  }, [nativeText, paragraphs, richHtml, language, size, lineHeight, color, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, paragraphSpacing, viewImage, lookupEnabled])
   useEffect(() => {
     if (document) applyTypography()
   }, [applyTypography, document])
+  useEffect(() => {
+    if (document) applyWordAnchor()
+  }, [applyWordAnchor, document])
+  useEffect(() => {
+    if (document) applySavedWords()
+  }, [applySavedWords, document])
 
   const ready = height != null && !failed
   useEffect(() => {
@@ -281,6 +320,9 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
       <NativeArticleText text={nativeText} color={color} background={background} size={size} lineHeight={lineHeight}
         paragraphSpacing={paragraphSpacing} language={language} fontStyle={waitingForNativeFont ? 'sans' : readerFontStyle}
         chineseSerifLoaded={nativeFont === true}
+        savedWords={savedWords} wordAnchor={wordAnchor}
+        addVocabularyTitle={lookupEnabled ? t('查询与收藏', 'Look Up & Save') : undefined}
+        onVocabularyAction={onVocabularyAction} onWordAnchorOffset={onWordAnchorOffset}
         onDoubleTap={reactAt} onHeight={(next) => {
           setHeight(next)
         }} />
@@ -298,8 +340,20 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
             const { kind, value } = JSON.parse(event.nativeEvent.data)
             if (kind === 'typographyReady') {
               applyTypography()
+              applyWordAnchor()
+              applySavedWords()
             } else if (kind === 'height' && typeof value === 'number' && Number.isFinite(value) && value > 1) {
               setHeight(Math.ceil(value))
+            } else if (kind === 'wordAnchorOffset' && Number.isFinite(value) && value >= 0) {
+              onWordAnchorOffset?.(value)
+            } else if (kind === 'vocabularySelection') {
+              const hit = typeof value?.word === 'string' && isVocabularySelection(value.word)
+                && Number.isSafeInteger(value.character) && value.character >= 0
+                && Number.isFinite(value.offsetY) && value.offsetY >= 0 ? value as PostWordHit : undefined
+              const context = hit?.context
+              if (context && (typeof context.text !== 'string' || context.text.length > vocabularySelectionLimit + 2400
+                || !Number.isSafeInteger(context.character) || context.character < 0 || context.character > hit.character)) return
+              onWebSelectionChange?.(hit && { hit, clear: clearWebSelection })
             } else if (kind === 'doubleTap' && value && Number.isFinite(value.x) && Number.isFinite(value.y)
               && value.x >= 0 && value.y >= 0 && value.y <= (height ?? 0)) {
               reactAt({ x: value.x, y: value.y })

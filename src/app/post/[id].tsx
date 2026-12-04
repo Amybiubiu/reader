@@ -1,11 +1,12 @@
 import { useIsFocused, usePreventRemove } from '@react-navigation/native'
 import * as Clipboard from 'expo-clipboard'
+import { randomUUID } from 'expo-crypto'
 import { Image } from 'expo-image'
 import { Link, router, useFocusEffect, useLocalSearchParams, useNavigation, usePreventZoomTransitionDismissal } from 'expo-router'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert, Animated, BackHandler, I18nManager, Keyboard, Platform, Pressable, ScrollView,
-  StyleSheet, TextInput, useWindowDimensions, View,
+  StyleSheet, TextInput, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native'
 import RenderHTML, { defaultSystemFonts } from 'react-native-render-html'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -15,15 +16,26 @@ import { ArticleDiscussion, formatLikeCount } from '../../components/ArticleDisc
 import { ArticleImageGrid } from '../../components/ArticleImageGrid'
 import { ArticlePhotoStrip } from '../../components/ArticlePhotoStrip'
 import { ArticlePhotoViewer, type ArticlePhotoSelection } from '../../components/ArticlePhotoViewer'
-import { ArticleReaderBody } from '../../components/ArticleReaderBody'
+import { ArticleReaderBody, type WebVocabularySelection } from '../../components/ArticleReaderBody'
+import { ArticleReadingCelebration } from '../../components/ArticleReadingCelebration'
+import { ArticleReadingProgress } from '../../components/ArticleReadingProgress'
+import { useVocabularySheet } from '../../components/ArticleVocabularyDialog'
 import { BackButton, backButtonInset, backButtonSize } from '../../components/BackButton'
 import { GlassControlSurface, GlassEdgeBlur, SystemHomeScrollEdge, hasGlassEdgeBlur, hasSoftScrollEdgeStyle } from '../../components/GlassControl'
-import { NativeCommentKeyboardDock } from '../../components/NativeArticleText'
+import { NativeCommentKeyboardDock, canRenderNativeArticleText } from '../../components/NativeArticleText'
 import { NativeMenuButton, hasNativeMenu } from '../../components/NativeMenuButton'
 import { ImmersiveBrowserMenu, OriginalArticleBrowser, type BrowserMenuControls } from '../../components/OriginalArticleBrowser'
 import { ReedGlyph } from '../../components/ReedGlyph'
 import { Avatar, MenuGlyph, Page, Text, back, openUrl } from '../../components/ui'
-import { ApiError, api, assertSuccess, message, origin, streamEvents, webUrl, type Comment, type Detail } from '../../lib/api'
+import { articles } from '../../learning/articles'
+import { chineseDefinitionForWord, isVocabularySelection, normalizeVocabularyWord, postReadingId, type PostFeed, type PostWordHit } from '../../learning/post-reading'
+import { readingWordCount } from '../../learning/reading-goal'
+import type { VocabularySentence } from '../../learning/reading-types'
+import { vocabularyContexts, vocabularySentenceId, vocabularyTerm } from '../../learning/vocabulary-context'
+import { usePostDetail } from '../../learning/usePostDetail'
+import { postReadingPosition, readingScrollOffset, resumePostReading, usePostReadingData } from '../../learning/usePostReading'
+import { useReadingCheckpoint } from '../../learning/useReadingCheckpoint'
+import { ApiError, api, assertSuccess, message, origin, streamEvents, webUrl, type Comment } from '../../lib/api'
 import { looksLikeArticleHtml, prepareArticleBody } from '../../lib/article-body'
 import { extractEnglishSummary, isEnglishArticle } from '../../lib/article-summary'
 import { nextArticleReaction } from '../../lib/articleReactions'
@@ -34,7 +46,6 @@ import { useI18n } from '../../lib/i18n'
 import { readingFontStyle, readingMetrics, readingSizes, readingTextStyle, useReadingPreferences, useReadingSerifFallback,
   type ReadingPreferences } from '../../lib/reading-preferences'
 import { formatReadingHtml, formatReadingSentences } from '../../lib/reading-sentences'
-import { useResource } from '../../lib/resource'
 import { useAllowTextScaling, usePalette, useSession } from '../../lib/state'
 import { immersiveAuthorHeight, useArticleBrowserSheet } from '../../lib/useArticleBrowserSheet'
 import { useArticleCommentKeyboard } from '../../lib/useArticleCommentKeyboard'
@@ -42,12 +53,17 @@ import { useNativeGlass } from '../../lib/useNativeGlass'
 import { useOptimisticDiscussion, type CommentTarget } from '../../lib/useOptimisticDiscussion'
 import { NativeBrowserTranslationView } from '../../lib/useBrowserTranslation'
 
-type PostParams = { id: string; recommId?: string; commentId?: string; comments?: string }
+type PostParams = {
+  id: string; recommId?: string; commentId?: string; comments?: string; feed?: PostFeed
+  word?: string; character?: string; paragraph?: string; sourceOffsetY?: string; edition?: 'original' | 'translated'
+  articleFade?: string
+}
 type ArticleNotice = string | { text: string; bookmarkViewerId?: number }
 type TranslationMode = 'auto' | 'original' | 'requested' | 'translated'
 type TranslationReply = { articleId: number; viewerId?: number; attempt: number; title?: string; content?: string }
 type SavedSummary = { articleId: number; viewerId?: number; text?: string }
 type ReadingPosition = { typography: string; edition: string; progress: number; belowBody: number; reflowed: boolean }
+type BodyFrame = { y: number; height: number }
 const autoTranslationWaitMs = 180
 const emptyBody = { html: '', images: [] as string[] }
 const minimumEditorHeight = 44
@@ -75,13 +91,20 @@ function isChineseLanguage(language?: string) {
   return language === 'chinese' || /^(zh|yue)(-|$)/i.test(language ?? '')
 }
 
+function readingTextVersion(text: string) {
+  let hash = 0
+  for (let index = 0; index < text.length; index++) hash = (Math.imul(31, hash) + text.charCodeAt(index)) | 0
+  return hash.toString(36)
+}
+
 export default function Post() {
   const params = useLocalSearchParams<PostParams>()
   const { preferences } = useReadingPreferences()
-  return <ArticleScreen key={params.id} {...params} preferences={preferences} />
+  return <ArticleScreen key={JSON.stringify([params.id, params.word, params.character])} {...params} preferences={preferences} />
 }
 
-function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, preferences }: PostParams & {
+function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed, articleFade,
+  word, character, paragraph, sourceOffsetY, edition: sourceEdition, preferences }: PostParams & {
   preferences: ReadingPreferences
 }) {
   const p = usePalette()
@@ -127,6 +150,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const [composerHeight, setComposerHeight] = useState(minimumComposerHeight)
   const [scrollHeight, setScrollHeight] = useState(0)
   const contentHeight = useRef(0)
+  const [readingContentHeight, setReadingContentHeight] = useState(0)
   const [posted, setPosted] = useState<{ localId: number; entryAnchor: string; viewerId: number }>()
   const entryAnchor = commentId ?? jumpToComments ?? ''
   const revealedPost = useRef(0)
@@ -149,6 +173,12 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const browserTranslationSequence = useRef(0)
   const scrollOffset = useRef(0)
   const readingSection = useRef({ y: 0, height: 0 })
+  const [sectionFrame, setSectionFrame] = useState<BodyFrame>()
+  const [bodyFrame, setBodyFrame] = useState<BodyFrame & { key: string }>()
+  const [sourceY, setSourceY] = useState<number>()
+  const initialReadingPosition = useRef(false)
+  const readerDragged = useRef(false)
+  const expectedOffset = useRef<number | undefined>(undefined)
   const readingPosition = useRef<ReadingPosition | undefined>(undefined)
   const authorBlockEnd = useRef(Infinity)
   const [scrolledPastAuthor, setScrolledPastAuthor] = useState(false)
@@ -156,7 +186,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const [commentMenu, setCommentMenu] = useState<MenuAnchor & { comment: Comment }>()
   const [notice, setNotice] = useState<ArticleNotice>('')
   const [gallery, setGallery] = useState<ArticlePhotoSelection>()
-  const [translationMode, setTranslationMode] = useState<TranslationMode>('auto')
+  const [translationMode, setTranslationMode] = useState<TranslationMode>(sourceEdition === 'translated'
+    ? 'translated' : word ? 'original' : 'auto')
   const [translationAttempt, setTranslationAttempt] = useState(0)
   const [translationReply, setTranslationReply] = useState<TranslationReply>()
   const [busy, setBusy] = useState(false)
@@ -173,12 +204,15 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const measuredBody = useRef('')
   const [laidOutBody, setLaidOutBody] = useState('')
   const [preloadedUrl, setPreloadedUrl] = useState<string>()
+  const [webSelection, setWebSelection] = useState<WebVocabularySelection>()
+  const [vocabulary, setVocabulary] = useState<VocabularySentence[]>([])
+  const [, setVocabularySheet] = useVocabularySheet()
   const verifyBookmark = useRef(false)
   const verifyEdit = useRef(false)
-  const detail = useResource<Detail>(Number(id) > 0
-    ? '/article/' + Number(id) + '?' + new URLSearchParams({ platform: Platform.OS === 'ios' ? 'ios' : 'web', ...(recommId ? { recommId } : {}) }).toString()
-    : null)
   const numericId = Number(id)
+  const viewerId = user?.userId
+  const detail = usePostDetail(numericId, viewerId, sessionReady, recommId)
+  const { fromCache, localOnly } = detail
   const preview = useMemo(() => readArticlePreview(numericId, user?.userId), [numericId, user?.userId])
   const status = detail.error instanceof ApiError ? detail.error.status : undefined
   const missing = status === 404 || status === 410
@@ -188,7 +222,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const available = resolved?.article
   const rejected = available?.mod === 'rejected'
   const article = rejected ? undefined : available
-  const footerInset = article || pending ? footerHeight : 0
+  const footerInset = !localOnly && (article || pending) ? footerHeight : 0
   const browserUrl = article && browserTarget?.articleId === id ? browserTarget?.url : undefined
   const headline = article ?? (pending ? preview : undefined)
   const author = resolved?.siteUser || resolved?.user
@@ -196,7 +230,6 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const source = headline?.source
   const sourceUrl = webUrl(article?.url)
   const articleId = article?.articleId
-  const viewerId = user?.userId
   const activeViewer = useRef(viewerId)
   activeViewer.current = viewerId
   useEffect(() => () => {
@@ -220,11 +253,11 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const hasSourceBody = !!(originalText || originalBody.html)
   const embeddedSummary = article?.summaryZh?.trim()
   const resolvedSummary = savedSummary?.articleId === articleId && savedSummary?.viewerId === viewerId ? savedSummary : undefined
-  const lookupSummary = !englishUI && !!articleId && !hasSourceBody && !embeddedSummary && !(chinese && !sourceUrl)
+  const lookupSummary = !fromCache && !localOnly && !englishUI && !!articleId && !hasSourceBody && !embeddedSummary && !(chinese && !sourceUrl)
   const waitingSummary = lookupSummary && !resolvedSummary
   const summaryText = summary || embeddedSummary || resolvedSummary?.text
   const summaryOnly = !!summaryText && !hasSourceBody
-  const canTranslate = !englishUI && !!language && !chinese && !waitingSummary && !summaryOnly
+  const canTranslate = (!englishUI || sourceEdition === 'translated') && !!language && !chinese && !waitingSummary && !summaryOnly
   const canTranslateExternalToEnglish = englishUI && !!NativeBrowserTranslationView && !!sourceUrl
     && new URL(sourceUrl).origin !== origin && !!language && !englishArticle
   const preparedTranslation = translationReply?.articleId === articleId && translationReply?.viewerId === viewerId
@@ -234,7 +267,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const hasCompleteTranslation = !!(translationTitle || translationContent)
     && (!hasSourceTitle || !!translationTitle) && (!hasSourceBody || !!translationContent)
   const needsTranslation = canTranslate && !hasCompleteTranslation && (hasSourceTitle || hasSourceBody)
-  const translationPending = needsTranslation && preparedTranslation?.attempt !== translationAttempt
+  const translationPending = !localOnly && (!fromCache || translationMode === 'requested')
+    && needsTranslation && preparedTranslation?.attempt !== translationAttempt
   const waitingForAutoTranslation = translationMode === 'auto' && translationPending
   const awaitingEdition = waitingForAutoTranslation && hasSourceBody
   const useTranslation = canTranslate && translationMode !== 'original' && hasCompleteTranslation
@@ -299,6 +333,124 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const { visible: browserVisible, close: closeBrowser } = browserSheet
   const immersive = browserVisible && browserSheet.stop === 'minimized'
   const focused = useIsFocused()
+  const reading = usePostReadingData(articleId, article?.title, viewerId, feed)
+  const store = reading.data?.store
+  useFocusEffect(useCallback(() => {
+    if (store) {
+      try { setVocabulary(store.listVocabularySentences()) } catch {}
+    }
+  }, [store]))
+  const savedWords = useMemo(() => vocabulary.flatMap(({ terms }) => terms.map(({ text }) => normalizeVocabularyWord(text))), [vocabulary])
+  const readingId = postReadingId(numericId)
+  const savedEdition = reading.data?.progress?.location.layoutKey.match(/^post:(original|translated):/)?.[1]
+  const resumeEdition = !word && hasSourceBody && (savedEdition === 'original'
+    || (savedEdition === 'translated' && canTranslate && hasCompleteTranslation)) ? savedEdition : undefined
+  useEffect(() => {
+    if (!initialReadingPosition.current && !readerDragged.current && resumeEdition) {
+      setTranslationMode(resumeEdition === 'translated' ? 'translated' : 'original')
+    }
+  }, [resumeEdition])
+  useEffect(() => {
+    if (!store || !resolved || !preparedTranslation?.content || resolved.article.translatedContentZh) return
+    try {
+      store.savePost({ ...resolved, article: {
+        ...resolved.article, translatedContentZh: preparedTranslation.content, translatedTitleZh: preparedTranslation.title,
+      } }, viewerId)
+    } catch {
+      // Cached translated text is optional for reading the original article.
+    }
+  }, [preparedTranslation, resolved, store, viewerId])
+  const canRead = !browserVisible && !composer && !gallery && focused
+  const wordCount = useMemo(() => readingWordCount(originalText, originalBody.html), [originalText, originalBody.html])
+  const checkpoint = useReadingCheckpoint(readingId, store, reading.data?.progress ?? null, canRead, showingSummary ? undefined : wordCount)
+  const { record, flush, dismissCompletion } = checkpoint
+  useEffect(() => {
+    if (!focused) dismissCompletion()
+  }, [dismissCompletion, focused])
+  useEffect(() => {
+    if (checkpoint.failed) setNotice(t('阅读进度保存失败', 'Couldn’t save reading progress'))
+  }, [checkpoint.failed, t])
+  const bodyVersion = useMemo(() => readingTextVersion(content ?? bodyHtml), [bodyHtml, content])
+  const commentEntry = (Number(commentId) > 0 || jumpToComments === '1') && !word
+  const wordRoute = useMemo(() => {
+    const position = character == null ? NaN : Number(character)
+    if (!word || word.length > 200 || !Number.isSafeInteger(position) || position < 0) return undefined
+    const legacy = articles[-numericId - 1]?.paragraphs
+    const legacyParagraph = paragraph == null ? 0 : Number(paragraph)
+    const legacyPrefix = legacy && Number.isSafeInteger(legacyParagraph) && legacy[legacyParagraph]
+      ? legacy.slice(0, legacyParagraph).reduce((length, text) => length + text.length + (canRenderNativeArticleText(readerFontStyle) ? 1 : 0), 0)
+      : 0
+    const fallbackOffset = sourceOffsetY === undefined ? NaN : Number(sourceOffsetY)
+    return {
+      anchor: { word, character: position + legacyPrefix },
+      offset: Number.isFinite(fallbackOffset) && fallbackOffset >= 0 ? fallbackOffset : undefined,
+      legacyFraction: legacy && Number.isSafeInteger(legacyParagraph) && legacyParagraph >= 0
+        ? Math.min(1, legacyParagraph / legacy.length) : 0,
+    }
+  }, [character, numericId, paragraph, readerFontStyle, sourceOffsetY, word])
+  const matchingBody = hasBody && bodyFrame?.key === bodyKey && laidOutBody === bodyKey ? bodyFrame : undefined
+  const readingLayout = useMemo(() => {
+    if (!sectionFrame || awaitingEdition || summaryLoading || (hasBody && !matchingBody)
+      || scrollHeight <= 0 || readingContentHeight <= 0) return undefined
+    const bodyTop = sectionFrame.y + headerInset + (matchingBody?.y ?? 0)
+    const bodyHeight = matchingBody?.height ?? sectionFrame.height
+    if (bodyHeight <= 0) return undefined
+    const key = ['post', readingEdition, bodyVersion, readingTypography, contentWidth, readerScale, lineHeight,
+      paragraphSpacing, bodyTop, bodyHeight, scrollHeight, footerInset].join(':')
+    return { bodyTop, bodyHeight, viewportHeight: scrollHeight, headerInset, footerInset, contentHeight: readingContentHeight, key }
+  }, [awaitingEdition, bodyVersion, contentWidth, footerInset, hasBody, headerInset, lineHeight, matchingBody,
+    paragraphSpacing, readerScale, readingContentHeight, readingEdition, readingTypography, scrollHeight, sectionFrame, summaryLoading])
+  const saveReadingOffset = useCallback((offset: number) => {
+    if (!canRead || !hasBody || !readingLayout || !store) return
+    if (commentEntry && offset + headerInset >= readingLayout.bodyTop + readingLayout.bodyHeight) return
+    const { position, progress } = postReadingPosition(offset, readingLayout)
+    record(position, progress)
+  }, [canRead, commentEntry, hasBody, headerInset, readingLayout, record, store])
+  useEffect(() => {
+    if (!readingLayout || !canRead || (!reading.data && !wordRoute) || initialReadingPosition.current
+      || (commentEntry && !readerDragged.current)
+      || (resumeEdition && readingEdition !== resumeEdition && !readerDragged.current)) return
+    let frame: number | undefined
+    const restore = () => {
+      frame = requestAnimationFrame(() => {
+        if (initialReadingPosition.current || !scroll.current) return
+        initialReadingPosition.current = true
+        const offset = readerDragged.current ? scrollOffset.current : wordRoute
+          ? readingScrollOffset(readingLayout.bodyTop + (sourceY ?? wordRoute.offset ?? readingLayout.bodyHeight * wordRoute.legacyFraction)
+            - headerInset - 12, readingLayout)
+          : resumePostReading(reading.data?.progress?.location, readingLayout, numericId)
+        if (Math.abs(offset - scrollOffset.current) > 0.5) {
+          expectedOffset.current = offset
+          scroll.current.scrollTo({ y: offset, animated: false })
+        }
+        saveReadingOffset(offset)
+      })
+    }
+    // A source lookup can arrive after native text or the rich body has reported its height.
+    const timer = wordRoute && sourceY === undefined ? setTimeout(restore, 320) : undefined
+    if (!timer) restore()
+    return () => {
+      clearTimeout(timer)
+      if (frame !== undefined) cancelAnimationFrame(frame)
+    }
+  }, [canRead, commentEntry, headerInset, numericId, reading.data, readingEdition, readingLayout, resumeEdition,
+    saveReadingOffset, sourceY, wordRoute])
+  useEffect(() => {
+    if (initialReadingPosition.current && expectedOffset.current === undefined) saveReadingOffset(scrollOffset.current)
+  }, [saveReadingOffset])
+  const observeReadingScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const offset = event.nativeEvent.contentOffset.y
+    if ((scrollOffset.current >= authorBlockEnd.current) !== (offset >= authorBlockEnd.current)) {
+      setScrolledPastAuthor(offset >= authorBlockEnd.current)
+    }
+    scrollOffset.current = offset
+    if (!initialReadingPosition.current && (!commentEntry || !readerDragged.current)) return
+    if (expectedOffset.current !== undefined) {
+      if (Math.abs(expectedOffset.current - offset) > 1) return
+      expectedOffset.current = undefined
+    }
+    saveReadingOffset(offset)
+  }
   const swipeBackBlocked = browserVisible || composer || !!gallery
   // The native zoom patch uses the bounded side to pick the horizontal back direction.
   const swipeBounds = I18nManager.isRTL
@@ -311,12 +463,12 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
     ? { maxX: 0, maxY: 0 } : swipeBounds })
   usePreventRemove(browserVisible, closeBrowser)
   useEffect(() => {
-    if (!focused || !preloadUrl || browserUrl || preloadedUrl === preloadUrl || waitingForAutoTranslation
+    if (fromCache || !focused || !preloadUrl || browserUrl || preloadedUrl === preloadUrl || waitingForAutoTranslation
       || (bodyKey && laidOutBody !== bodyKey)) return
     // The hidden browser can create a WebKit process. Let the reading surface finish its first layout first.
     const timer = setTimeout(() => setPreloadedUrl(preloadUrl), 200)
     return () => clearTimeout(timer)
-  }, [bodyKey, browserUrl, focused, laidOutBody, preloadUrl, preloadedUrl, waitingForAutoTranslation])
+  }, [bodyKey, browserUrl, focused, fromCache, laidOutBody, preloadUrl, preloadedUrl, waitingForAutoTranslation])
   useFocusEffect(useCallback(() => {
     if (!browserVisible) return
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -367,21 +519,21 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
     : ''
 
   useEffect(() => {
-    if (Platform.OS === 'web' || !showGallery) return
+    if (Platform.OS === 'web' || fromCache || !showGallery) return
     void Image.prefetch(images.slice(0, 4), { cachePolicy: 'memory-disk' }).catch(() => {})
-  }, [images, showGallery])
+  }, [fromCache, images, showGallery])
 
   useEffect(() => {
     setSummary('')
     setSummaryHidden(false)
     setExtractiveSummary(false)
     setSummarizing(false)
-    setTranslationMode('auto')
+    setTranslationMode(sourceEdition === 'translated' ? 'translated' : word ? 'original' : 'auto')
     return () => {
       summaryRequest.current?.abort()
       summaryRequest.current = null
     }
-  }, [locale, viewerId])
+  }, [locale, sourceEdition, viewerId, word])
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(''), typeof notice === 'string' ? 2000 : 4000)
@@ -467,7 +619,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
 
   const jump = useCallback(() => {
     const key = id + ':' + (activeCommentId || jumpToComments)
-    if ((!activeCommentId && jumpToComments !== '1') || !discussionLaidOut.current || jumpedTo.current === key
+    if (!commentEntry || !discussionLaidOut.current || jumpedTo.current === key
       || (bodyKey && measuredBody.current !== bodyKey)) return
     const scrollTo = (y: number) => {
       if (jumpedTo.current === key) return
@@ -478,7 +630,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
     else if (commentAnchor.current && scrollContent.current) {
       commentAnchor.current.measureLayout(scrollContent.current, (_, y) => scrollTo(y), () => scrollTo(commentY.current))
     }
-  }, [id, activeCommentId, jumpToComments, hasTarget, bodyKey])
+  }, [id, activeCommentId, jumpToComments, hasTarget, bodyKey, commentEntry])
 
   const revealComment = useCallback((row: View, visibleHeight: number, stillCurrent: () => boolean) => {
     if (!scrollContent.current || visibleHeight < 72) return
@@ -533,7 +685,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   }, [positionPostedComment])
 
   async function mutate(path: string, body: unknown, method = 'POST', afterSuccess?: (response: unknown) => void) {
-    if (!requireUser() || busy) return
+    if (localOnly || !requireUser() || busy) return
     setBusy(true)
     try {
       const response = await api(path, { body, method })
@@ -548,7 +700,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   }
 
   function reactLike(liked: boolean) {
-    if (!resolved || !article || !!article.liked === liked || busy || reactionPending.current || !requireUser()) return false
+    if (localOnly || !resolved || !article || !!article.liked === liked || busy || reactionPending.current || !requireUser()) return false
     const reaction = new AbortController()
     reactionPending.current = reaction
     setBusy(true)
@@ -602,7 +754,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
       setSummaryHidden(false)
       return
     }
-    void summarize()
+    if (!localOnly) void summarize()
   }
 
   function toggleTranslation() {
@@ -617,7 +769,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   }
 
   async function bookmark() {
-    if (!article || busy || bookmarkPending.current || !requireUser()) return
+    if (localOnly || !article || busy || bookmarkPending.current || !requireUser()) return
     const controller = new AbortController()
     bookmarkPending.current = controller
     setBusy(true)
@@ -632,8 +784,9 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
         method: bookmarked ? 'PUT' : 'DELETE', body: bookmarked ? { folderIds: [], recommId } : undefined,
         signal: controller.signal,
       }))
-      if (bookmarked && !controller.signal.aborted && activeViewer.current === viewerId) {
-        setNotice({ text: t('已收藏', 'Bookmarked'), bookmarkViewerId: viewerId })
+      if (!controller.signal.aborted && activeViewer.current === viewerId) {
+        if (bookmarked) setNotice({ text: t('已收藏', 'Bookmarked'), bookmarkViewerId: viewerId })
+        await detail.reload()
       }
     } catch (error) {
       if (controller.signal.aborted || activeViewer.current !== viewerId) return
@@ -667,7 +820,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   }
 
   function openComposer(target?: CommentTarget, row?: View | null) {
-    if (!browserSheet.full || composer || (target && target.comment.commentId <= 0)) return
+    if (localOnly || !browserSheet.full || composer || (target && target.comment.commentId <= 0)) return
     if (!requireUser() || !keyboard.begin()) return
     composerSession.current++
     replyRow.current = row ?? null
@@ -748,16 +901,79 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
     router.push({ pathname: '/reader-appearance', params: theme?.fontFamily === 'serif' ? { authoredFont: 'serif' } : {} })
   }
 
+  function showVocabulary(hit: PostWordHit) {
+    if (!store || !focused || browserVisible || composer || gallery || showingSummary || !isVocabularySelection(hit.word)) return
+    const contexts = vocabularyContexts(hit)
+    if (!contexts.length) return
+    const edition = showingTranslation ? 'translated' : 'original'
+    const entries = contexts.map((context) => ({
+      ...context, id: vocabularySentenceId(readingId, edition, context), term: vocabularyTerm(hit, context),
+    }))
+    const term = entries[0].term
+    const existing = vocabulary.find(({ id }) => id === entries[0].id)
+    const existingTerm = term && existing?.terms.find(({ start, text }) => start === term.start && text === term.text)
+    const collected = entries.every((entry) => vocabulary.some(({ id, terms }) =>
+      id === entry.id && (!entry.term || terms.some(({ start, text }) => start === entry.term?.start && text === entry.term.text))))
+    const key = term && normalizeVocabularyWord(term.text)
+    try {
+      const meaning = existingTerm?.meaning || (key ? chineseDefinitionForWord(numericId, key) : '') || ''
+      const operationId = randomUUID()
+      let displayedOffset = 0
+      const displayedTerms = entries.flatMap((entry) => {
+        const saved = vocabulary.find(({ id }) => id === entry.id)?.terms ?? []
+        const terms = entry.term && !saved.some(({ start, text }) => start === entry.term?.start && text === entry.term.text)
+          ? [...saved, { ...entry.term, meaning }] : saved
+        const display = terms.map((value) => ({ ...value, start: value.start + displayedOffset }))
+        displayedOffset += entry.text.length + 2
+        return display
+      })
+      setVocabularySheet({
+        word: term?.text,
+        sentence: contexts.map(({ text }) => text).join('\n\n'),
+        terms: displayedTerms,
+        savedContexts: key ? vocabulary.filter(({ id, terms }) => id !== existing?.id
+          && terms.some(({ text }) => normalizeVocabularyWord(text) === key)) : [],
+        meaning, collected,
+        onSave(definition) {
+          store.saveVocabularySentences(operationId, entries.map((entry) => ({
+            ...entry, articleId: readingId, edition, offsetY: hit.offsetY,
+            term: entry.term && { ...entry.term, meaning: definition },
+          })))
+          setVocabulary(store.listVocabularySentences())
+          setNotice(t('已加入生词本', 'Saved to Vocabulary'))
+        },
+        onRemove() {
+          store.deleteVocabularySentences(operationId, entries.map(({ id }) => id))
+          setVocabulary(store.listVocabularySentences())
+          setNotice(t('已从生词本移除', 'Removed from Vocabulary'))
+        },
+      })
+      router.push('/word-lookup')
+    } catch {
+      setNotice(t('无法查询选中的文字，请重试', 'Couldn’t look up this selection. Try again.'))
+    }
+  }
+
+  function switchArticle(nextId: number) {
+    flush()
+    router.replace({ pathname: '/post/[id]', params: {
+      id: String(nextId), recommId, feed: reading.data?.feed ?? feed, articleFade: '1',
+    } })
+  }
+
   const postActions: MenuAction[] = available ? [
     ...(article ? [{ id: 'reader-appearance', label: t('阅读外观', 'Reading Appearance'), symbol: 'textformat.size', run: openReadingAppearance }] : []),
-    { label: t('复制链接', 'Copy link'), symbol: 'link', icon: require('../../../assets/reed/icons/detail-menu-share.png'), run: () => void copyLink() },
+    ...(reading.failed ? [{ label: t('重试读取本地阅读进度', 'Retry reading history'), symbol: 'arrow.clockwise', run: reading.reload }] : []),
+    ...(!localOnly ? [{ label: t('复制链接', 'Copy link'), symbol: 'link',
+      icon: require('../../../assets/reed/icons/detail-menu-share.png'), run: () => void copyLink() }] : []),
     ...(sourceUrl ? [{
       label: t('引用', 'Quote'), symbol: 'quote.bubble', icon: require('../../../assets/reed/icons/detail-menu-discover-link.png'),
       run: () => { if (requireUser()) router.push({ pathname: '/record', params: { quoteUrl: sourceUrl } }) },
     }] : []),
-    ...(article ? [{ label: showingSummary ? t('隐藏总结', 'Hide Summary') : t('总结', 'Show Summary'), symbol: 'text.alignleft',
+    ...(article && (!localOnly || summaryText || (englishUI && englishArticle && hasSourceBody))
+      ? [{ label: showingSummary ? t('隐藏总结', 'Hide Summary') : t('总结', 'Show Summary'), symbol: 'text.alignleft',
       icon: require('../../../assets/reed/icons/detail-menu-summary.png'), run: toggleSummary }] : []),
-    ...(canTranslate && (hasSourceTitle || hasSourceBody) ? [{
+    ...(canTranslate && (!localOnly || hasCompleteTranslation) && (hasSourceTitle || hasSourceBody) ? [{
       label: displayingTranslation ? t('显示原文', 'Show Original') : translationMode === 'requested'
         ? t('正在翻译…', 'Translating…') : t('翻译', 'Translate to Simplified Chinese'),
       disabled: translationMode === 'requested',
@@ -768,13 +984,13 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
       label: t('将网页翻译为英语', 'Translate webpage to English'), symbol: 'globe',
       run: () => openInArticleBrowser(sourceUrl, ++browserTranslationSequence.current),
     }] : []),
-    ...(resolved && (ownPost || user?.isAdmin) ? [{ label: t('编辑', 'Edit'), symbol: 'pencil', run: () => {
+    ...(!localOnly && resolved && (ownPost || user?.isAdmin) ? [{ label: t('编辑', 'Edit'), symbol: 'pencil', run: () => {
       if (!requireUser()) return
       verifyEdit.current = true
       router.push({ pathname: '/record', params: { editId: String(available.articleId) } })
     } }] : []),
-    ...(resolved && ownPost ? [{ label: t('删除', 'Delete'), symbol: 'trash', destructive: true, run: deleteArticle }] : []),
-    ...(!ownPost ? [{ label: t('举报', 'Report'), symbol: 'flag', icon: require('../../../assets/reed/icons/detail-report.png'),
+    ...(!localOnly && resolved && ownPost ? [{ label: t('删除', 'Delete'), symbol: 'trash', destructive: true, run: deleteArticle }] : []),
+    ...(!localOnly && !ownPost ? [{ label: t('举报', 'Report'), symbol: 'flag', icon: require('../../../assets/reed/icons/detail-report.png'),
       run: () => { if (requireUser()) router.push({ pathname: '/report', params: { articleId: id } }) } }] : []),
     ...(rejected && resolved && (ownPost || user?.isAdmin) ? [{ label: t('申诉', 'Appeal'), symbol: 'exclamationmark.bubble',
       run: () => void mutate('/report/appeal/article', { articleId: available.articleId, reason: '申诉' },
@@ -833,7 +1049,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
       </View>}
     </View>
   </View>
-  const bookmarkControl = !!article && <Pressable testID="article-bookmark" accessibilityRole="button"
+  const bookmarkControl = !!article && !localOnly && <Pressable testID="article-bookmark" accessibilityRole="button"
     accessibilityLabel={article.bookmarked ? t('取消收藏', 'Remove bookmark') : t('收藏', 'Bookmark')}
     accessibilityState={{ selected: !!article.bookmarked, disabled: busy }} disabled={busy} onPress={() => void bookmark()} style={styles.headerBookmark}>
     {({ pressed }) => <>
@@ -858,11 +1074,15 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   </NativeMenuButton>
   const titleContent = title ? <Text accessibilityRole="header" dynamicTypeRamp="headline" lineBreakStrategyIOS="standard" selectable={!!article}
     style={[styles.title, { color: titleColor, fontSize: titleSize, lineHeight: titleSize * 1.4 }]}>{title}</Text> : undefined
-  const actionSurface = (pressed = false) => glass
-    ? <GlassControlSurface radius={actionRadius} style={styles.footerSurface} pressed={pressed} />
-    : <View pointerEvents="none" style={[styles.footerSurface, {
+  const actionSurface = (pressed: boolean, round = false) => glass
+    ? <GlassControlSurface radius={actionRadius} style={[styles.footerSurface, round && styles.roundFooterSurface]} pressed={pressed} />
+    : <View pointerEvents="none" style={[styles.footerSurface, round && styles.roundFooterSurface, {
       backgroundColor: p.raised, borderColor: p.border, borderWidth: StyleSheet.hairlineWidth,
     }]} />
+  const readingActions = reading.data?.feed ? [
+    { item: reading.data.previous, direction: 'previous', icon: 'back', label: t('上一篇', 'Previous article') },
+    { item: reading.data.next, direction: 'next', icon: 'forward', label: t('下一篇', 'Next article') },
+  ] as const : []
   const likeCount = article?.likeCnt ? formatLikeCount(article.likeCnt, locale) : undefined
   const likeColor = article?.liked ? articleLikeRed : p.foreground
   const activeDraft = editorViewer.current === viewerId ? draft : ''
@@ -923,7 +1143,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
     {hasPinnedAuthor && <Animated.View pointerEvents={showPinnedAuthor ? 'box-none' : 'none'}
       accessibilityElementsHidden={!showPinnedAuthor}
       importantForAccessibility={showPinnedAuthor ? 'auto' : 'no-hide-descendants'}
-      style={[styles.pinnedAuthorSlot, { left: pinnedAuthorInset, right: pinnedAuthorInset, opacity: pinnedAuthorOpacity }]}>
+      style={[styles.pinnedAuthorSlot, { left: pinnedAuthorInset, right: pinnedAuthorInset + (store && article ? backButtonSize + headerActionGap : 0), opacity: pinnedAuthorOpacity }]}>
       <Pressable testID="article-pinned-author" accessibilityRole={authorId ? 'button' : undefined}
         accessibilityLabel={authorDisplayName} disabled={!authorId} onPress={openAuthor}
         style={({ pressed }) => [styles.pinnedAuthor, pressed && styles.fadePressed]}>
@@ -933,17 +1153,24 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
     </Animated.View>}
     <View pointerEvents="box-none" style={styles.headerActions}>
       {bookmarkControl}
+      {!!article && !!store && <ArticleReadingProgress daily={checkpoint.daily} articlePercent={checkpoint.percent}
+        durationMs={checkpoint.durationMs} style={styles.headerBookmark}
+        surface={(pressed) => glass
+          ? <GlassControlSurface radius={headerControlSize / 2} style={styles.bookmarkSurface} pressed={pressed} />
+          : <View pointerEvents="none" style={[styles.bookmarkSurface, {
+            backgroundColor: p.background, borderColor: p.border, borderWidth: StyleSheet.hairlineWidth,
+          }]} />} />}
       {menuControl}
     </View>
   </View>
 
   return <Page>
-    <Link.AppleZoomTarget>
+    {articleFade !== '1' && <Link.AppleZoomTarget>
       {/* Align the zoom near the title so a lower feed card travels up into the article. */}
       <View collapsable={false} pointerEvents="none" style={[styles.zoomTarget, {
         top: headerInset, height: Math.max(1, Math.min(zoomTargetHeight, height - headerInset - bottom)),
       }]} />
-    </Link.AppleZoomTarget>
+    </Link.AppleZoomTarget>}
     {mountedBrowserUrl && <OriginalArticleBrowser key={`${id}:${mountedBrowserUrl}`} url={mountedBrowserUrl}
       sheetTop={browserSheet.y} sheetTranslation={browserSheet.position} collapsedTop={browserSheet.collapsedTop}
       minimizedTop={browserSheet.minimizedTop} visible={!!browserUrl && browserVisible}
@@ -965,22 +1192,22 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
         {...(hasSoftScrollEdgeStyle ? { softStyle: true } : {})}
         scrollHostTag={article && !browserVisible ? scrollHostTag : null} fallbackColor={surface}>{header}</ArticleEdge>
       : <View pointerEvents="box-none" style={[headerStyle, { backgroundColor: surface }]}>{header}</View>}
-    <ScrollView ref={bindScroll} contentInsetAdjustmentBehavior="never" showsVerticalScrollIndicator={false}
+    <ScrollView ref={bindScroll} testID="article-reading-scroll" contentInsetAdjustmentBehavior="never" showsVerticalScrollIndicator={false}
       pointerEvents={browserSheet.full ? 'auto' : 'none'} accessibilityElementsHidden={!browserSheet.full}
       importantForAccessibility={browserSheet.full ? 'auto' : 'no-hide-descendants'}
       onLayout={({ nativeEvent }) => setScrollHeight(nativeEvent.layout.height)}
       contentContainerStyle={{ paddingTop: headerInset, paddingBottom: footerInset ? footerInset + actionClearance + replyPadding : 0 }}
       keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" style={{ backgroundColor: surface }}
-      onScrollBeginDrag={() => { readingPosition.current = undefined }}
-      scrollEnabled={browserSheet.full} scrollEventThrottle={32} onScroll={(event) => {
-        const offset = event.nativeEvent.contentOffset.y
-        if ((scrollOffset.current >= authorBlockEnd.current) !== (offset >= authorBlockEnd.current)) {
-          setScrolledPastAuthor(offset >= authorBlockEnd.current)
-        }
-        scrollOffset.current = offset
+      onScrollBeginDrag={() => {
+        readingPosition.current = undefined
+        readerDragged.current = true
+        expectedOffset.current = undefined
       }}
+      scrollEnabled={browserSheet.full} scrollEventThrottle={32}
+      onScroll={observeReadingScroll} onScrollEndDrag={observeReadingScroll} onMomentumScrollEnd={observeReadingScroll}
       onContentSizeChange={(_, layoutHeight) => {
         contentHeight.current = layoutHeight
+        setReadingContentHeight(layoutHeight)
         jump()
         positionReply()
       }}>
@@ -997,6 +1224,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
         : <>
           <View style={[styles.article, articleInsets]} onLayout={({ nativeEvent: { layout: { y, height } } }) => {
             readingSection.current = { y, height }
+            setSectionFrame((current) => current?.y === y && current.height === height ? current : { y, height })
             const position = readingPosition.current
             if (!position) return
             if (position.edition !== readingEdition) {
@@ -1033,7 +1261,11 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
             defaultTextProps={{ allowFontScaling, dynamicTypeRamp: 'body', lineBreakStrategyIOS: 'standard', selectable: true }}
             renderersProps={{ a: { onPress: (_, href) => openInArticleBrowser(href) } }} />
             </View>
-            return usesReaderView ? <ArticleReaderBody key={bodyKey || id} text={isPlainText ? content : undefined}
+            return usesReaderView ? <View key={bodyKey || id} onLayout={({ nativeEvent: { layout: { y, height } } }) => {
+              setBodyFrame((current) => current?.key === bodyKey && current.y === y && current.height === height
+                ? current : { key: bodyKey, y, height })
+            }}>
+              <ArticleReaderBody text={isPlainText ? content : undefined}
               richHtml={isPlainText ? undefined : bodyHtml} fallback={fallback}
               language={readerLanguage}
               color={titleColor} background={surface} pageColor={p.background} elevatedColor={p.raised}
@@ -1044,10 +1276,15 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
                 measuredBody.current = bodyKey
                 requestAnimationFrame(jump)
               }}
+              onVocabularyAction={store && !showingSummary ? showVocabulary : undefined}
+              onWebSelectionChange={setWebSelection}
+              savedWords={showingSummary ? undefined : savedWords}
+              wordAnchor={wordRoute?.anchor}
+              onWordAnchorOffset={wordRoute ? setSourceY : undefined}
               onLink={openInArticleBrowser} onDoubleTap={() => reactLike(true)} onImage={(url) => {
                 const index = body.images.indexOf(url)
                 if (index >= 0) setGallery({ images: body.images, index })
-              }} /> : fallback ?? content?.replace(/\r\n?/g, '\n').split(/\n{2,}/).map((paragraph, index) =>
+              }} /></View> : fallback ?? content?.replace(/\r\n?/g, '\n').split(/\n{2,}/).map((paragraph, index) =>
               <Text key={index} selectable style={{ ...fallbackTypeface, color: titleColor, fontSize: size, lineHeight, marginTop: index ? paragraphSpacing : 0 }}>
                 {paragraph}
               </Text>)
@@ -1077,7 +1314,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
               </Text>
             </View>}
           </View>
-          {!awaitingFirstBodyLayout && <ArticleDiscussion comments={comments} user={user} articleAuthorId={article.userId ?? authorId}
+          {!localOnly && !awaitingFirstBodyLayout && <ArticleDiscussion comments={comments} user={user} articleAuthorId={article.userId ?? authorId}
             activeCommentId={hasPostedComment ? postedComment : activeCommentId} anchor={commentAnchor}
             onAnchorLayout={hasPostedComment ? positionPostedComment : jump}
             localKeys={discussion.keys}
@@ -1094,22 +1331,12 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
         </>}
       </View>
     </ScrollView>
-    {!!article && useEdgeBlur && <GlassEdgeBlur edge="bottom" featherHeight={footerHeight + actionFeather}
+    {!!article && !localOnly && useEdgeBlur && <GlassEdgeBlur edge="bottom" featherHeight={footerHeight + actionFeather}
       style={[styles.footerBlur, { height: footerHeight + actionFeather }]} />}
-    {!!article && <View pointerEvents={composer || !browserSheet.full ? 'none' : 'box-none'}
+    {!!article && !localOnly && <View pointerEvents={composer || !browserSheet.full ? 'none' : 'box-none'}
       accessibilityElementsHidden={composer || !browserSheet.full} importantForAccessibility={composer || !browserSheet.full ? 'no-hide-descendants' : 'auto'}
       style={[styles.bottom, { bottom: footerBottom, marginLeft: left, marginRight: right }]}>
       <View pointerEvents="box-none" style={styles.footerRow}>
-        <Pressable testID="article-write-comment" accessibilityRole="button" accessibilityLabel={t('写评论', 'Write a comment')}
-          onPress={() => openComposer()} style={styles.commentPill}>
-          {({ pressed }) => <>
-            {actionSurface(pressed)}
-            <Text numberOfLines={1} maxFontSizeMultiplier={1.6}
-              style={[styles.commentLabel, { color: placeholderInk }, pressed && styles.fadePressed]}>
-            {t('写评论', 'Write a comment')}
-            </Text>
-          </>}
-        </Pressable>
         <Pressable testID="article-like" accessibilityRole="button" accessibilityLabel={article.liked ? t('取消赞', 'Unlike') : t('赞', 'Like')}
           accessibilityState={{ selected: !!article.liked }} accessibilityValue={likeCount ? { text: likeCount } : undefined}
           onPress={() => { reactLike(!article.liked) }} style={styles.footerButton}>
@@ -1122,8 +1349,33 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
             </View>
           </>}
         </Pressable>
+        {readingActions.map(({ item, direction, icon, label }) => <Pressable key={direction}
+          testID={`article-reading-${direction}`} accessibilityRole="button"
+          accessibilityLabel={item?.title ? `${label} · ${item.title}` : label}
+          accessibilityState={{ disabled: !item }} disabled={!item}
+          onPress={item ? () => switchArticle(item.articleId) : undefined} style={styles.footerReadingButton}>
+          {({ pressed }) => <>
+            {actionSurface(pressed, true)}
+            <View pointerEvents="none" style={pressed && styles.pushPressed}>
+              <ReedGlyph name={icon} size={20} color={item ? p.foreground : p.tertiary} />
+            </View>
+          </>}
+        </Pressable>)}
       </View>
     </View>}
+    {webSelection && focused && !browserVisible && !composer && !gallery && !showingSummary &&
+      <View pointerEvents="box-none" style={[styles.vocabularySelection, { bottom: footerHeight + 12 }]}>
+        <Pressable testID="article-vocabulary-selection" accessibilityRole="button"
+          onPress={() => {
+            const { hit, clear } = webSelection
+            clear()
+            setWebSelection(undefined)
+            showVocabulary(hit)
+          }} style={({ pressed }) => [styles.vocabularyAction, { backgroundColor: p.raised, borderColor: p.border }, pressed && styles.fadePressed]}>
+          <ReedGlyph name="bookmark" size={17} color={p.foreground} />
+          <Text style={{ color: p.foreground, fontWeight: '600' }}>{t('查询与收藏', 'Look Up & Save')}</Text>
+        </Pressable>
+      </View>}
     {!!noticeText && <View pointerEvents={canChooseBookmarkFolder ? 'box-none' : 'none'}
       style={canChooseBookmarkFolder ? [styles.bottomNoticeContainer, { bottom: footerHeight + 12 }] : styles.noticeContainer}>
       <View style={[styles.notice, canChooseBookmarkFolder && styles.bookmarkNotice]}>
@@ -1170,6 +1422,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
     <AnchoredMenu anchor={commentMenu} actions={commentMenu ? commentActions(commentMenu.comment) : []}
       onClose={() => setCommentMenu(undefined)} variant="comment" />
   </>}
+  {focused && checkpoint.completion && <ArticleReadingCelebration completion={checkpoint.completion}
+    bottom={footerBottom + actionHeight + 12} onDone={dismissCompletion} />}
   </Page>
 }
 
@@ -1214,11 +1468,11 @@ const styles = StyleSheet.create({
   date: { flexShrink: 1, fontSize: 13 },
   footerBlur: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   bottom: { position: 'absolute', left: 0, right: 0, alignItems: 'center', paddingHorizontal: 16 },
-  footerRow: { width: '100%', maxWidth: 520, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  commentPill: { flex: 1, minWidth: 0, height: actionHeight, paddingHorizontal: 14, justifyContent: 'center' },
-  commentLabel: { fontSize: 15, fontWeight: '500' },
+  footerRow: { width: '100%', maxWidth: 520, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 10 },
   footerSurface: { position: 'absolute', top: actionSurfaceInset, bottom: actionSurfaceInset, left: 0, right: 0, borderRadius: actionRadius },
+  roundFooterSurface: { left: actionSurfaceInset, right: actionSurfaceInset },
   footerButton: { height: actionHeight, minWidth: 52, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
+  footerReadingButton: { width: actionHeight, height: actionHeight, alignItems: 'center', justifyContent: 'center' },
   footerLike: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   likeCount: { fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },
   follow: { minWidth: 60, minHeight: 26, paddingHorizontal: 10, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
@@ -1244,6 +1498,9 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
   sendLabel: { fontSize: 15, fontWeight: '600' },
   noticeContainer: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', alignItems: 'center' },
+  vocabularySelection: { position: 'absolute', left: 16, right: 16, alignItems: 'center' },
+  vocabularyAction: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'center',
+    borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingVertical: 10 },
   bottomNoticeContainer: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   notice: { backgroundColor: '#000b', borderRadius: 8, overflow: 'hidden', paddingVertical: 8, paddingHorizontal: 12 },
   bookmarkNotice: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'center', maxWidth: '90%' },

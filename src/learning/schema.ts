@@ -59,3 +59,53 @@ CREATE INDEX IF NOT EXISTS learning_progress_recent ON learning_progress (user_i
 CREATE INDEX IF NOT EXISTS learning_words_recent ON learning_words (user_id, collected_at DESC);
 CREATE INDEX IF NOT EXISTS learning_events_pending ON learning_events (user_id, next_attempt_at, ts) WHERE sent_at IS NULL;
 `
+
+export const offlinePostSchema = `
+CREATE TABLE reading_feed_cache (
+  viewer TEXT NOT NULL,
+  feed TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  PRIMARY KEY (viewer, feed)
+);
+CREATE TABLE reading_post_cache (
+  viewer TEXT NOT NULL,
+  article_id INTEGER NOT NULL,
+  payload TEXT,
+  PRIMARY KEY (viewer, article_id)
+);
+ALTER TABLE learning_words ADD COLUMN source_offset_y REAL;
+ALTER TABLE learning_words ADD COLUMN source_edition TEXT CHECK (source_edition IN ('original', 'translated'));
+`
+
+export const readingCheckinSchema = `
+CREATE TABLE reading_checkins (
+  day TEXT PRIMARY KEY NOT NULL
+);
+`
+
+export const vocabularySelectionSchema = `
+CREATE TABLE reading_vocabulary_sentences (
+  id TEXT PRIMARY KEY NOT NULL,
+  user_id TEXT NOT NULL REFERENCES learning_users(id) ON DELETE CASCADE,
+  article_id TEXT NOT NULL REFERENCES learning_articles(id),
+  edition TEXT NOT NULL CHECK (edition IN ('original', 'translated')),
+  sentence TEXT NOT NULL,
+  character INTEGER NOT NULL,
+  offset_y REAL,
+  terms TEXT NOT NULL,
+  collected_at INTEGER NOT NULL
+);
+CREATE INDEX reading_vocabulary_sentences_recent ON reading_vocabulary_sentences (user_id, collected_at DESC);
+`
+
+export const readingDailyGoalSchema = `
+ALTER TABLE reading_checkins ADD COLUMN goal_achieved INTEGER NOT NULL DEFAULT 0 CHECK (goal_achieved IN (0, 1));
+CREATE TABLE reading_daily_articles (
+  day TEXT NOT NULL,
+  article_id TEXT NOT NULL REFERENCES learning_articles(id),
+  words INTEGER NOT NULL DEFAULT 0 CHECK (words >= 0),
+  furthest_word INTEGER NOT NULL DEFAULT 0 CHECK (furthest_word >= 0),
+  finished INTEGER NOT NULL DEFAULT 0 CHECK (finished IN (0, 1)),
+  PRIMARY KEY (day, article_id)
+);
+`

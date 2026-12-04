@@ -13,6 +13,7 @@ import { FeedFooter, FeedMessage, FeedSkeleton } from './FeedStates'
 import { PullRefreshIndicator, usePullToRefresh } from './PullToRefresh'
 import { Text } from './ui'
 import { useI18n } from '../lib/i18n'
+import { isOfflineReadingSupported } from '../learning/store'
 
 const dismissDuration = 280
 const entranceRowCount = 6
@@ -41,11 +42,11 @@ export const Feed = memo(function Feed({
   const { locale, t } = useI18n()
   const { top } = useSafeAreaInsets()
   const tabBarInset = useReaderTabBarInset()
-  const { user, requireUser } = useSession()
+  const { user, ready, requireUser } = useSession()
   const navigation = useNavigation()
   const screenFocused = useIsFocused()
   const activePage = visible && screenFocused
-  const feed = useFeed(kind, user?.userId)
+  const feed = useFeed(kind, user?.userId, ready)
   const list = useRef<FlatList<Article>>(null)
   const bindList = useCallback((instance: FlatList<Article> | null) => {
     list.current = instance
@@ -147,7 +148,11 @@ export const Feed = memo(function Feed({
   useEffect(() => {
     if (!visible) return
     const parent = navigation as typeof navigation & { addListener: (event: 'tabPress', listener: () => void) => () => void }
-    return parent.addListener('tabPress', () => { if (navigation.isFocused()) { list.current?.scrollToOffset({ offset: 0 }); void refresh() } })
+    return parent.addListener('tabPress', () => {
+      if (!navigation.isFocused()) return
+      list.current?.scrollToOffset({ offset: 0 })
+      if (!isOfflineReadingSupported) void refresh()
+    })
   }, [navigation, refresh, visible])
 
   const vote = useCallback(async (item: Article, choice: ArticleVote) => {
@@ -202,10 +207,10 @@ export const Feed = memo(function Feed({
   const renderItem = useCallback<ListRenderItem<Article>>(({ item, index }) => {
     const optimistic = reactions.get(item.articleId)
     return <FeedRow article={optimistic ? { ...item, ...optimistic } : item} first={index === 0}
-      homeFeed={homeFeed} following={following} recommId={recommId}
+      kind={kind} homeFeed={homeFeed} following={following} recommId={recommId}
       leaving={leaving.has(item.articleId)} reduceMotion={reduceMotion} onVote={vote}
       entranceProgress={progressByArticle?.get(item.articleId)} entranceActive={entranceActive} />
-  }, [entranceActive, following, homeFeed, leaving, progressByArticle, reactions, recommId, reduceMotion, vote])
+  }, [entranceActive, following, homeFeed, kind, leaving, progressByArticle, reactions, recommId, reduceMotion, vote])
 
   const nearEnd = useCallback(() => {
     if (feed.error || !feed.items.length) return
@@ -297,11 +302,12 @@ function FollowingFilterNotice() {
   </Text>
 }
 
-const FeedRow = memo(function FeedRow({ article, first, homeFeed, following, recommId, leaving, reduceMotion, onVote,
+const FeedRow = memo(function FeedRow({ article, first, kind, homeFeed, following, recommId, leaving, reduceMotion, onVote,
   entranceProgress, entranceActive,
 }: {
   article: Article
   first: boolean
+  kind: FeedKind
   homeFeed?: 'today' | 'discover'
   following: boolean
   recommId?: string
@@ -313,7 +319,7 @@ const FeedRow = memo(function FeedRow({ article, first, homeFeed, following, rec
 }) {
   const display = leaving ? { ...article, disliked: true, liked: false,
     likeCnt: Math.max(0, (article.likeCnt || 0) - Number(!!article.liked)) } : article
-  const card = <ArticleCard article={display} recommId={recommId} first={first} homeFeed={homeFeed} following={following}
+  const card = <ArticleCard article={display} recommId={recommId} first={first} feed={kind} homeFeed={homeFeed} following={following}
     onVote={(choice) => onVote(article, choice)} />
   const row = homeFeed === 'discover' ? <DiscoverCard leaving={leaving} reduceMotion={reduceMotion}>{card}</DiscoverCard> : card
   if (!entranceProgress) return row

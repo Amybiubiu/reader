@@ -3,6 +3,7 @@ import { Link, type LinkProps } from 'expo-router'
 import { ZoomTransitionSourceContext } from 'expo-router/build/link/zoom/zoom-transition-context'
 import { cloneElement, createContext, useContext, useEffect, useRef, type ComponentPropsWithRef, type PropsWithChildren, type ReactElement } from 'react'
 import { Platform, type Pressable, type ViewProps } from 'react-native'
+import type { PostFeed } from '../learning/post-reading'
 import { useReduceMotion } from './AnchoredMenu'
 
 const ArticleZoom = createContext(false)
@@ -20,8 +21,9 @@ export function ArticleZoomProvider({ children }: PropsWithChildren) {
   return <ArticleZoom.Provider value={supportsZoom && !reduceMotion}>{children}</ArticleZoom.Provider>
 }
 
-export function ArticleDetailLink({ articleId, recommId, commentId, showComments, onOpen, renderCard, children }: {
+export function ArticleDetailLink({ articleId, feed, recommId, commentId, showComments, onOpen, renderCard, children }: {
   articleId: number
+  feed?: PostFeed
   recommId?: string
   commentId?: number
   showComments?: boolean
@@ -43,7 +45,7 @@ export function ArticleDetailLink({ articleId, recommId, commentId, showComments
   }
 
   return <Link push asChild onPress={open} href={{ pathname: '/post/[id]', params: {
-    id: String(articleId), recommId, commentId: commentId ? String(commentId) : undefined, comments: showComments ? '1' : undefined,
+    id: String(articleId), feed, recommId, commentId: commentId ? String(commentId) : undefined, comments: showComments ? '1' : undefined,
   } }}>
     <ArticleLinkTrigger element={children} zoom={zoom} renderCard={renderCard} />
   </Link>
