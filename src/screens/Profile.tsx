@@ -31,7 +31,7 @@ import { usePagedTabs } from '../lib/usePagedTabs'
 import { profileTabs, useProfileActivityStore,
   type ProfileTab as Tab, type ProfileComment } from './useProfileActivity'
 import { useI18n } from '../lib/i18n'
-import { useNativeGlass } from '../lib/useNativeGlass'
+import { WithoutNativeGlass, useNativeGlass } from '../lib/useNativeGlass'
 
 type Account = ProfileDetails & {
   urlKey?: string
@@ -64,7 +64,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const value = profile.value?.userId ? profile.value : undefined
   const site = value?.userType === 'SITE'
   const guest = mine && !user
-  const hasVocabulary = isOfflineReadingSupported && (mine || own) && !site
+  const hasVocabulary = isOfflineReadingSupported && own && !site
   const tabs = profileTabs
   const [tab, setTab] = useState<Tab>(() => tabs.find((item) => item.query === initialTab || item.id === initialTab) ?? tabs[1])
   const [bookmarkMode, setBookmarkMode] = useState<BookmarkMode>('articles')
@@ -343,6 +343,14 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const guestContent = ready
     ? <LoginInline subText={t('登录账号，查看个人主页', 'Sign in to view your profile')} onPress={signIn} />
     : <AccountLoading size={24} style={styles.listFrame} />
+  if (guest) {
+    return <WithoutNativeGlass><Page>
+      <View style={{ paddingTop: top, paddingLeft: left + backButtonInset }}>
+        <BackButton />
+      </View>
+      {guestContent}
+    </Page></WithoutNativeGlass>
+  }
 
   const vocabularyAction = hasVocabulary && ready && !isBlocked && <Pressable testID="profile-vocabulary"
     accessibilityRole="button" onPress={() => router.push('/vocabulary')}
@@ -353,15 +361,12 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     </View>
   </Pressable>
 
-  if (guest) {
-    return <Page>
-      <View style={{ paddingTop: top, paddingLeft: left + backButtonInset }}>
-        <BackButton />
-      </View>
-      {vocabularyAction && <View style={styles.profileSummary}>{vocabularyAction}</View>}
-      {guestContent}
-    </Page>
-  }
+  const displayName = value?.username || (own ? user?.username : undefined)
+  const profileIdentity = displayName && <View pointerEvents="box-none"
+    style={[styles.profileIdentity, !!vocabularyAction && styles.profileIdentityWithAction]}>
+    <Text numberOfLines={vocabularyAction ? 1 : undefined} style={styles.profileName}>{displayName}</Text>
+    {vocabularyAction}
+  </View>
 
   const onCover = !!value && !site && !isBlocked && coverVisible
   const coverControls = onCover && !stickyTabs
@@ -520,10 +525,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
             {own ? editAction : followAction}
           </View>
           <View pointerEvents="box-none">
-            <View pointerEvents="box-none" style={[styles.profileIdentity, !!vocabularyAction && styles.profileIdentityWithAction]}>
-              <Text numberOfLines={vocabularyAction ? 1 : undefined} style={styles.profileName}>{value.username}</Text>
-              {vocabularyAction}
-            </View>
+            {profileIdentity}
             {!!value.urlKey && <Text style={{ color: p.secondary, fontSize: 14, lineHeight: 18 }}>@{value.urlKey}</Text>}
           </View>
           {!!description && <Pressable accessibilityRole="button" accessibilityHint={t('查看完整简介', 'Read full bio')}
@@ -555,7 +557,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
       <View style={[styles.pendingName, { backgroundColor: p.raised }]} />
       <View style={[styles.pendingDescription, { backgroundColor: p.raised }]} />
     </View>
-  </View> : <View style={[styles.profileSummary, { paddingTop: top + 48 }]}>{vocabularyAction}</View>
+  </View> : <View pointerEvents="box-none" style={[styles.profileSummary, { paddingTop: top + 48 }]}>{profileIdentity}</View>
   handleScroll.current = (event) => {
     if (!focused) return
     if (menuOpen) setMenuOpen(false)

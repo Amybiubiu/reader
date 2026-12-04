@@ -19,6 +19,10 @@ export function NativeGlassProvider({ children }: PropsWithChildren) {
   return <NativeGlassContext.Provider value={available}>{children}</NativeGlassContext.Provider>
 }
 
+export function WithoutNativeGlass({ children }: PropsWithChildren) {
+  return <NativeGlassContext.Provider value={false}>{children}</NativeGlassContext.Provider>
+}
+
 export function useNativeGlass() {
   return useContext(NativeGlassContext)
 }

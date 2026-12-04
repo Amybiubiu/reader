@@ -8,6 +8,7 @@ import { Icon, IconButton, Page, Text, back, openUrl } from '../components/ui'
 import { api, assertSuccess, message, origin } from '../lib/api'
 import { useI18n, type AppLocale } from '../lib/i18n'
 import { useAllowTextScaling, usePalette, useSession } from '../lib/state'
+import { WithoutNativeGlass } from '../lib/useNativeGlass'
 
 const captchaId = process.env.EXPO_PUBLIC_ALIYUN_CAPTCHA_ID || '8b929d6f91f8e86f282f0e84a47d443a'
 function captchaPage(locale: AppLocale) {
@@ -111,7 +112,7 @@ export default function Login() {
     }
   }
 
-  return <Page>
+  return <WithoutNativeGlass><Page>
     <View style={{ paddingTop: top, paddingLeft: left + backButtonInset }}>
       <BackButton />
     </View>
@@ -168,7 +169,7 @@ export default function Login() {
           }} />
       </View>
     </Modal>
-  </Page>
+  </Page></WithoutNativeGlass>
 }
 
 const styles = StyleSheet.create({
