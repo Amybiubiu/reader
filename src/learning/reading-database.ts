@@ -1,18 +1,37 @@
 import type { SQLiteDatabase } from 'expo-sqlite'
-import { articles, type LearningArticle } from './articles'
+import type { Article, Detail } from '../lib/api'
+import { offlineTodayDetails, offlineTodayItems } from './offline-seed'
+import { postReadingId, type FeedSnapshot } from './post-reading'
 import type { ReadingProgress, ReadingStore, VocabularyWord } from './reading-types'
-import { learningSchema } from './schema'
+import { learningSchema, offlinePostSchema } from './schema'
 
 const localReader = 'device-reader'
-const schemaVersion = 1
+const schemaVersion = 2
+const seedViewer = 'bundled'
+
+const viewerKey = (viewerId?: number) => viewerId == null ? 'guest' : `user:${viewerId}`
+const registerArticleSql = `
+  INSERT INTO learning_articles (id, sort_order, title, category, level, description, paragraphs, glossary)
+  VALUES (?, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM learning_articles), ?, 'daily', 'B1', '', '[]', '{}')
+  ON CONFLICT(id) DO UPDATE SET title = excluded.title WHERE excluded.title <> ''
+`
+const postCacheSql = `
+  INSERT INTO reading_post_cache (viewer, article_id, payload)
+  VALUES (?, ?, ?) ON CONFLICT(viewer, article_id) DO UPDATE SET payload = excluded.payload
+`
+const feedCacheSql = `
+  INSERT INTO reading_feed_cache (viewer, feed, payload)
+  VALUES (?, ?, ?) ON CONFLICT(viewer, feed) DO UPDATE SET payload = excluded.payload
+`
 
 type ReadingDatabase = Pick<SQLiteDatabase, 'execAsync' | 'getFirstAsync' | 'runAsync' |
   'execSync' | 'getAllSync' | 'getFirstSync' | 'runSync' | 'withTransactionAsync'>
-type ArticleSummary = Omit<LearningArticle, 'paragraphs' | 'glossary'>
-type ArticleRow = ArticleSummary & { paragraphs: string; glossary: string; sortOrder: number }
-type ArticleLink = Pick<LearningArticle, 'id' | 'title'>
 type ProgressRow = Omit<ReadingProgress, 'location' | 'finished'> & ReadingProgress['location'] & { finished: 0 | 1 }
-type CatalogRow = ArticleSummary & (ProgressRow | Record<keyof ProgressRow, null>)
+type CachedPayload = { payload: string | null }
+type WordRow = Omit<VocabularyWord, 'sourceOffsetY' | 'edition'> & {
+  sourceOffsetY: number | null
+  edition: VocabularyWord['edition'] | null
+}
 type CheckpointEvent = { revision: number; elapsedMs: number }
 
 const progressColumns = `
@@ -27,18 +46,23 @@ export async function initializeReadingDatabase(db: ReadingDatabase) {
   if (version && version.user_version > schemaVersion) throw new Error('Unsupported reading database version')
 
   await db.withTransactionAsync(async () => {
-    await db.execAsync(learningSchema)
-    // The device reader is a local foreign-key owner and has no login credentials.
-    await db.runAsync(`
-      INSERT INTO learning_users (id, username, salt, password_digest)
-      VALUES (?, ?, '', 'disabled') ON CONFLICT(id) DO NOTHING
-    `, localReader, '@device-reader')
-    for (const [sortOrder, article] of articles.entries()) {
+    if (!version?.user_version) {
+      await db.execAsync(learningSchema)
+      // The device reader is a local foreign-key owner and has no login credentials.
       await db.runAsync(`
-        INSERT INTO learning_articles (id, sort_order, title, category, level, description, paragraphs, glossary)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
-      `, article.id, sortOrder, article.title, article.category, article.level, article.description,
-      JSON.stringify(article.paragraphs), JSON.stringify(article.glossary))
+        INSERT INTO learning_users (id, username, salt, password_digest)
+        VALUES (?, ?, '', 'disabled') ON CONFLICT(id) DO NOTHING
+      `, localReader, '@device-reader')
+    }
+    await db.execAsync(offlinePostSchema)
+    await db.runAsync(feedCacheSql, seedViewer, 'today', JSON.stringify({
+      items: offlineTodayItems,
+      filteringPending: false,
+    } satisfies FeedSnapshot))
+    for (const detail of offlineTodayDetails) {
+      const { article } = detail
+      await db.runAsync(registerArticleSql, postReadingId(article.articleId), article.title ?? '')
+      await db.runAsync(postCacheSql, seedViewer, article.articleId, JSON.stringify(detail))
     }
     await db.execAsync(`PRAGMA user_version = ${schemaVersion}`)
   })
@@ -79,34 +103,52 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
     })
   }
 
+  function registerPost(article: Article) {
+    if (article.articleId > 0) db.runSync(registerArticleSql, postReadingId(article.articleId), article.title ?? '')
+  }
+
   return {
-    listArticles() {
-      const rows = db.getAllSync<CatalogRow>(`
-        SELECT a.id, a.title, a.category, a.level, a.description, ${progressColumns}
-        FROM learning_articles a
-        LEFT JOIN learning_progress p ON p.article_id = a.id AND p.user_id = ?
-        ORDER BY a.sort_order
-      `, localReader)
-      return rows.map((row) => ({
-        id: row.id, title: row.title, category: row.category, level: row.level, description: row.description,
-        progress: row.updatedAt === null ? null : readingProgress(row),
-      }))
+    getFeed(feed, viewerId) {
+      const row = db.getFirstSync<CachedPayload>(`
+        SELECT payload FROM reading_feed_cache
+        WHERE feed = ? AND viewer IN (?, ?)
+        ORDER BY viewer = ? DESC LIMIT 1
+      `, feed, viewerKey(viewerId), seedViewer, viewerKey(viewerId))
+      return row?.payload == null ? null : JSON.parse(row.payload) as FeedSnapshot
     },
-    getArticle(id) {
-      const row = db.getFirstSync<ArticleRow>(`
-        SELECT id, title, category, level, description, paragraphs, glossary, sort_order AS sortOrder
-        FROM learning_articles WHERE id = ?
-      `, id)
+    saveFeed(feed, viewerId, snapshot) {
+      db.runSync(feedCacheSql, viewerKey(viewerId), feed, JSON.stringify(snapshot))
+    },
+    getPost(id, viewerId) {
+      if (id > 0) {
+        const viewer = viewerKey(viewerId)
+        const row = db.getFirstSync<CachedPayload>(`
+          SELECT payload FROM reading_post_cache
+          WHERE article_id = ? AND viewer IN (?, ?)
+          ORDER BY viewer = ? DESC LIMIT 1
+        `, id, viewer, seedViewer, viewer)
+        return row?.payload == null ? null : JSON.parse(row.payload) as Detail
+      }
+      const row = db.getFirstSync<{ title: string; paragraphs: string }>(`
+        SELECT title, paragraphs FROM learning_articles WHERE id = ?
+      `, postReadingId(id))
       if (!row) return null
-      const { sortOrder, paragraphs, glossary, ...summary } = row
-      const previous = db.getFirstSync<ArticleLink>(`
-        SELECT id, title FROM learning_articles WHERE sort_order < ? ORDER BY sort_order DESC LIMIT 1
-      `, sortOrder)
-      const next = db.getFirstSync<ArticleLink>(`
-        SELECT id, title FROM learning_articles WHERE sort_order > ? ORDER BY sort_order LIMIT 1
-      `, sortOrder)
-      return { article: { ...summary, paragraphs: JSON.parse(paragraphs), glossary: JSON.parse(glossary) }, previous, next }
+      const paragraphs = JSON.parse(row.paragraphs) as string[]
+      return {
+        article: { articleId: id, title: row.title, content: paragraphs.join('\n\n'), contentLang: 'en', source: 'Reed' },
+      }
     },
+    savePost(detail, viewerId) {
+      write(() => {
+        registerPost(detail.article)
+        db.runSync(postCacheSql, viewerKey(viewerId), detail.article.articleId, JSON.stringify(detail))
+      })
+    },
+    removePost(id, viewerId) {
+      // An explicit denial masks the bundled article for this viewer.
+      db.runSync(postCacheSql, viewerKey(viewerId), id, null)
+    },
+    registerPost,
     getProgress(id) {
       const row = db.getFirstSync<ProgressRow>(`
         SELECT ${progressColumns} FROM learning_progress p WHERE p.user_id = ? AND p.article_id = ?
@@ -114,12 +156,16 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
       return row ? readingProgress(row) : null
     },
     listWords() {
-      return db.getAllSync<VocabularyWord>(`
+      const rows = db.getAllSync<WordRow>(`
         SELECT w.word, w.meaning, w.article_id AS articleId, w.paragraph, w.character,
+          w.source_offset_y AS sourceOffsetY, w.source_edition AS edition,
           w.collected_at AS collectedAt, a.title AS articleTitle
         FROM learning_words w JOIN learning_articles a ON a.id = w.article_id
         WHERE w.user_id = ? ORDER BY w.collected_at DESC, w.word
       `, localReader)
+      return rows.map(({ sourceOffsetY, edition, ...entry }) => ({
+        ...entry, sourceOffsetY: sourceOffsetY ?? undefined, edition: edition ?? undefined,
+      }))
     },
     hasWord(word) {
       return db.getFirstSync('SELECT 1 FROM learning_words WHERE user_id = ? AND word = ?', localReader, normalizeWord(word)) !== null
@@ -129,13 +175,13 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
       const meaning = source.meaning.trim()
       if (!word || !meaning) throw new Error('A word and its meaning are required')
 
-      const { articleId, paragraph, character } = source
+      const { articleId, paragraph, character, sourceOffsetY, edition } = source
       const ts = Date.now()
-      recordWordOperation(operationId, 'word_saved', articleId, ts, { word, meaning, paragraph, character }, () =>
+      recordWordOperation(operationId, 'word_saved', articleId, ts, { word, meaning, paragraph, character, sourceOffsetY, edition }, () =>
         db.runSync(`
-          INSERT INTO learning_words (user_id, word, meaning, article_id, paragraph, character, collected_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, word) DO NOTHING
-        `, localReader, word, meaning, articleId, paragraph, character, ts).changes)
+          INSERT INTO learning_words (user_id, word, meaning, article_id, paragraph, character, collected_at, source_offset_y, source_edition)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, word) DO NOTHING
+        `, localReader, word, meaning, articleId, paragraph, character, ts, sourceOffsetY ?? null, edition ?? null).changes)
     },
     deleteWord(operationId, normalizedWord) {
       const word = normalizeWord(normalizedWord)

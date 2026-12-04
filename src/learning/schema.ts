@@ -59,3 +59,20 @@ CREATE INDEX IF NOT EXISTS learning_progress_recent ON learning_progress (user_i
 CREATE INDEX IF NOT EXISTS learning_words_recent ON learning_words (user_id, collected_at DESC);
 CREATE INDEX IF NOT EXISTS learning_events_pending ON learning_events (user_id, next_attempt_at, ts) WHERE sent_at IS NULL;
 `
+
+export const offlinePostSchema = `
+CREATE TABLE reading_feed_cache (
+  viewer TEXT NOT NULL,
+  feed TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  PRIMARY KEY (viewer, feed)
+);
+CREATE TABLE reading_post_cache (
+  viewer TEXT NOT NULL,
+  article_id INTEGER NOT NULL,
+  payload TEXT,
+  PRIMARY KEY (viewer, article_id)
+);
+ALTER TABLE learning_words ADD COLUMN source_offset_y REAL;
+ALTER TABLE learning_words ADD COLUMN source_edition TEXT CHECK (source_edition IN ('original', 'translated'));
+`
