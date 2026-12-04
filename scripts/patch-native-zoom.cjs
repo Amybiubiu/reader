@@ -10,6 +10,11 @@ function patch(file, original, replacement, previous = original) {
 }
 
 const screens = dirname(require.resolve('react-native-screens/package.json'))
+const nativeScreen = join(screens, 'ios', 'RNSScreen.mm')
+const nativeStack = join(screens, 'ios', 'RNSScreenStack.mm')
+const interactionKey = 'sel_getUid("reedArticleZoomInteraction")'
+patch(nativeScreen, '#import <UIKit/UIKit.h>', '#import <UIKit/UIKit.h>\n#import <objc/runtime.h>')
+patch(nativeStack, '#import "RNSDefines.h"', '#import <objc/runtime.h>\n\n#import "RNSDefines.h"')
 const stackShield = `    if (![self isPresentedAsNativeModal]) {
       [RNSScreenView.viewInteractionManagerInstance disableInteractionsForSubtreeWith:self.reactSuperview];
     }`
@@ -34,7 +39,31 @@ const zoomAwareShield = `    // Keep the first Feed pan available during the nat
     if (![self isPresentedAsNativeModal] && !hasPreferredTransition) {
       [RNSScreenView.viewInteractionManagerInstance disableInteractionsForSubtreeWith:self.reactSuperview];
     }`
-patch(join(screens, 'ios', 'RNSScreen.mm'), stackShield, zoomAwareShield, previousZoomAwareShield)
+const interactiveZoomAwareShield = zoomAwareShield.replace(
+  '      hasPreferredTransition = controller.preferredTransition != nil ||',
+  `      hasPreferredTransition = objc_getAssociatedObject(controller, ${interactionKey}) != nil ||
+          objc_getAssociatedObject(controller.navigationController, ${interactionKey}) != nil ||
+          controller.preferredTransition != nil ||`,
+)
+patch(nativeScreen, stackShield, interactiveZoomAwareShield, [zoomAwareShield, previousZoomAwareShield])
+
+const chooseStackAnimator = `  if (screen != nil &&
+      // when preventing the native dismiss with back button, we have to return the animator.`
+patch(nativeStack, chooseStackAnimator, `  if (operation == UINavigationControllerOperationPop) {
+    id<UIViewControllerAnimatedTransitioning> reedAnimator = objc_getAssociatedObject(fromVC, ${interactionKey});
+    if (reedAnimator != nil && !shouldCancelDismiss) {
+      return reedAnimator;
+    }
+  }
+${chooseStackAnimator}`)
+
+const chooseInteraction = `  RNSScreenView *fromView = [_controller.transitionCoordinator viewForKey:UITransitionContextFromViewKey];`
+patch(nativeStack, chooseInteraction, `  id<UIViewControllerInteractiveTransitioning> reedDriver =
+      objc_getAssociatedObject(animationController, ${interactionKey});
+  if (reedDriver != nil) {
+    return reedDriver;
+  }
+${chooseInteraction}`)
 
 const router = dirname(require.resolve('expo-router/package.json'))
 const linkPreview = join(router, 'ios', 'LinkPreview')
@@ -55,7 +84,7 @@ patch(join(linkPreview, 'LinkPreviewNativeModule.swift'), boundsRecord, `${bound
 
 const checkLocation = `            let location = context.location
             // Check each optional bound independently`
-const directionCheck = `            if rect.horizontalOnly == true {
+const looseDirectionCheck = `            if rect.horizontalOnly == true {
               let velocity = context.velocity
               let inward = rect.minX == nil ? velocity.dx : -velocity.dx
               let directionIsUndecided = !context.willBegin && velocity.dx == 0 && velocity.dy == 0
@@ -63,6 +92,8 @@ const directionCheck = `            if rect.horizontalOnly == true {
             }
 ${checkLocation}`
 const transition = join(linkPreview, 'LinkZoomTransition.swift')
+const preferArticlePan = `            if rect.horizontalOnly == true { return false }
+${checkLocation}`
 const strictDirectionCheck = `            if rect.horizontalOnly == true {
               let velocity = context.velocity
               // The JS bounds identify the leading edge. Keep UIKit's own recognition and cancellation rules.
@@ -70,7 +101,7 @@ const strictDirectionCheck = `            if rect.horizontalOnly == true {
               guard inward > abs(velocity.dy) else { return false }
             }
 ${checkLocation}`
-patch(transition, checkLocation, directionCheck, [strictDirectionCheck,
+patch(transition, checkLocation, preferArticlePan, [looseDirectionCheck, strictDirectionCheck,
   strictDirectionCheck.replace('guard inward', 'guard context.willBegin, inward')])
 
 const alignmentProvider = `        options.alignmentRectProvider = { context in
@@ -148,88 +179,74 @@ if (previousLanding.includes('ReedZoomLandingView')) {
   writeFileSync(transition, restored)
 }
 
-// UIKit's zoom keeps its leading-edge interaction. Add an interior pan that
-// uses the same zoom when the reader completes a horizontal return gesture.
-const contentPan = `private final class ReedZoomContentPan: UIPanGestureRecognizer {
-  // UIKit can claim an interior touch before its zoom gesture can dismiss the screen.
-  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
-    return false
-  }
-}`
-const contentSwipe = `private final class ReedZoomContentSwipe: NSObject, UIGestureRecognizerDelegate {
-  private lazy var pan = ReedZoomContentPan(target: self, action: #selector(finishSwipe(_:)))
-  private weak var controller: UIViewController?
-  private var direction: CGFloat = 1
-
-  func configure(controller: UIViewController?, bounds: DismissalBoundsRect?) {
-    let active = bounds?.horizontalOnly == true ? controller : nil
-    direction = bounds?.minX == nil ? 1 : -1
-    guard self.controller !== active else { return }
-    pan.view?.removeGestureRecognizer(pan)
-    self.controller = active
-    guard let active else { return }
-    pan.delegate = self
-    pan.maximumNumberOfTouches = 1
-    active.view.addGestureRecognizer(pan)
-  }
-
-  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    guard let controller, let view = pan.view,
-          controller.navigationController?.topViewController === controller,
-          controller.presentedViewController == nil else { return false }
-    let x = touch.location(in: view).x
-    let distanceFromLeadingEdge = direction > 0 ? x : view.bounds.width - x
-    guard distanceFromLeadingEdge >= 30 else { return false }
-    var ancestor = touch.view
-    while let current = ancestor, current !== view {
-      if let scroll = current as? UIScrollView, scroll.isScrollEnabled, scrollsHorizontally(scroll) { return false }
-      if let input = current as? UITextInput, let selection = input.selectedTextRange, !selection.isEmpty { return false }
-      ancestor = current.superview
-    }
-    return true
-  }
-
-  func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-    let travel = pan.translation(in: pan.view)
-    let inward = travel.x * direction
-    return inward > 0 && inward >= abs(travel.y) * 0.8
-  }
-
-  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-    guard let scroll = otherGestureRecognizer.view as? UIScrollView else { return false }
-    return otherGestureRecognizer === scroll.panGestureRecognizer && !scrollsHorizontally(scroll)
-  }
-
-  private func scrollsHorizontally(_ scroll: UIScrollView) -> Bool {
-    let inset = scroll.adjustedContentInset
-    return scroll.contentSize.width + inset.left + inset.right > scroll.bounds.width + 1
-  }
-
-  @objc private func finishSwipe(_ pan: UIPanGestureRecognizer) {
-    guard pan.state == .ended, let controller, let navigation = controller.navigationController,
-          navigation.topViewController === controller, navigation.viewControllers.count > 1,
-          controller.transitionCoordinator == nil, navigation.transitionCoordinator == nil,
-          controller.presentedViewController == nil else { return }
-    let travel = pan.translation(in: pan.view)
-    let inward = travel.x * direction
-    let speed = pan.velocity(in: pan.view).x * direction
-    guard inward >= 20, inward >= abs(travel.y) * 0.8,
-          inward + speed * 0.12 >= 48 else { return }
-    navigation.popViewController(animated: true)
-  }
-}
-
-${zoomEnabler}
-  private let reedContentSwipe = ReedZoomContentSwipe()`
-const previousContentSwipe = contentSwipe.replace('ReedZoomContentPan(target:', 'UIPanGestureRecognizer(target:')
-patch(transition, zoomEnabler, `${contentPan}\n\n${contentSwipe}`, previousContentSwipe)
+// Insert the Swift animator into Expo Router's existing native target.
+const contentSwipe = readFileSync(join(__dirname, 'ios', 'ReedZoomContentSwipe.swift'), 'utf8').trimEnd()
+const swipeMember = `  private let reedContentSwipe = ReedZoomContentSwipe()
+  private let reedZoomSourceProxy = ReedZoomSourceProxy()`
+const installedSwipe = readFileSync(transition, 'utf8').match(
+  /^private (?:let reedArticleZoomInteraction|final class ReedZoomContent(?:Pan|Swipe))[^]*?^  private let reedContentSwipe = ReedZoomContentSwipe\(\)(?:\n  private let reedZoomSourceProxy = ReedZoomSourceProxy\(\))?/m,
+)?.[0]
+patch(transition, zoomEnabler, `${contentSwipe}\n\n${zoomEnabler}\n${swipeMember}`, installedSwipe ?? zoomEnabler)
 
 const configureZoom = `      if #available(iOS 18.0, *) {
         let options = UIViewController.Transition.ZoomOptions()`
-patch(transition, configureZoom, `      if #available(iOS 18.0, *) {
+const previousConfigureZoom = `      if #available(iOS 18.0, *) {
         reedContentSwipe.configure(controller: controller, bounds: dismissalBoundsRect)
-        let options = UIViewController.Transition.ZoomOptions()`)
+        let options = UIViewController.Transition.ZoomOptions()`
+const configureRealSource = `      if #available(iOS 18.0, *) {
+        reedContentSwipe.configure(controller: controller, bounds: dismissalBoundsRect) { [weak self] in
+          self?.resolveZoomSource()
+        }
+        let options = UIViewController.Transition.ZoomOptions()`
+patch(transition, configureZoom, `      if #available(iOS 18.0, *) {
+        reedContentSwipe.configure(controller: controller, bounds: dismissalBoundsRect) { [weak self] in
+          self?.reedZoomSourceProxy.clear()
+          return self?.resolveZoomSource()
+        }
+        let options = UIViewController.Transition.ZoomOptions()`, [configureRealSource, previousConfigureZoom])
+
+const previousZoomSource = `        controller.preferredTransition = .zoom(options: options) { _ in
+          let sourceInfo = self.sourceRepository?.getSource(
+            identifier: self.zoomTransitionSourceIdentifier)
+          var view: UIView? = sourceInfo?.view
+          if let linkPreviewView = view as? NativeLinkPreviewView {
+            view = linkPreviewView.directChild
+          }
+          guard let view else {
+            self.logger?.warn(
+              "[expo-router] No source view found for identifier \\(self.zoomTransitionSourceIdentifier) to enable zoom transition. This is most likely a bug in expo-router."
+            )
+            return nil
+          }
+          return view
+        }`
+const currentZoomSource = `        controller.preferredTransition = .zoom(options: options) { [weak self] _ in
+          self?.resolveZoomSource()
+        }`
+patch(transition, previousZoomSource, `        controller.preferredTransition = .zoom(options: options) { [weak self] context in
+          self?.resolveUIKitZoomSource(context)
+        }`, currentZoomSource)
+
+const adjustedRect = `  private func calculateAdjustedRect(`
+patch(transition, adjustedRect, `  private func resolveZoomSource() -> UIView? {
+    let view = sourceRepository?.getSource(identifier: zoomTransitionSourceIdentifier)?.view
+    if let preview = view as? NativeLinkPreviewView { return preview.directChild }
+    return view
+  }
+
+${adjustedRect}`)
+
+const zoomSourceResolver = `  private func resolveZoomSource() -> UIView? {`
+patch(transition, zoomSourceResolver, `  @available(iOS 18.0, *)
+  private func resolveUIKitZoomSource(_ context: UIViewController.Transition.ZoomSourceViewProviderContext) -> UIView? {
+    guard let view = resolveZoomSource() else { return nil }
+    let source = sourceRepository?.getSource(identifier: zoomTransitionSourceIdentifier)
+    guard source?.animateAspectRatioChange == true else { return view }
+    return reedZoomSourceProxy.view(for: view, in: context.sourceViewController.view,
+                                   coordinator: context.zoomedViewController.transitionCoordinator)
+  }
+
+${zoomSourceResolver}`)
 
 const enablerDidMove = `        self.setupZoomTransition()
       }
@@ -237,11 +254,20 @@ const enablerDidMove = `        self.setupZoomTransition()
   }
 
   private func setupZoomTransition()`
-patch(transition, enablerDidMove, `        self.setupZoomTransition()
+const previousEnablerDidMove = `        self.setupZoomTransition()
       }
     } else {
       reedContentSwipe.configure(controller: nil, bounds: nil)
     }
   }
 
-  private func setupZoomTransition()`)
+  private func setupZoomTransition()`
+patch(transition, enablerDidMove, `        self.setupZoomTransition()
+      }
+    } else {
+      reedZoomSourceProxy.clear()
+      reedContentSwipe.configure(controller: nil, bounds: nil)
+    }
+  }
+
+  private func setupZoomTransition()`, previousEnablerDidMove)
