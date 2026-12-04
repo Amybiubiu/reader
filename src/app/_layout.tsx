@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar'
 import { useEffect, useLayoutEffect } from 'react'
 import { Appearance, Platform } from 'react-native'
 import { ArticleZoomProvider } from '../components/ArticleDetailLink'
+import { VocabularySheetProvider } from '../components/ArticleVocabularyDialog'
 import { stackBackButton } from '../components/BackButton'
 import { settingsBackground } from '../components/SettingsForm'
 import { isOfflineReadingSupported, openReadingStore } from '../learning/store'
@@ -48,7 +49,7 @@ function AppNavigation() {
     ...theme.colors, background: p.background, card: p.background,
     text: p.foreground, border: p.border, primary: p.green, notification: p.danger,
   } }}>
-    <SessionProvider><NativeGlassProvider><ArticleZoomProvider>
+    <SessionProvider><NativeGlassProvider><ArticleZoomProvider><VocabularySheetProvider>
       <StatusBar style={p.dark ? 'light' : 'dark'} />
       <Stack screenOptions={{
         headerShadowVisible: false,
@@ -69,6 +70,14 @@ function AppNavigation() {
             animationTypeForReplace: 'push',
           }),
         })} />
+        <Stack.Screen name="word-lookup" options={{
+          headerShown: false,
+          presentation: Platform.OS === 'web' ? 'modal' : 'formSheet',
+          sheetAllowedDetents: [0.52, 0.94],
+          sheetInitialDetentIndex: 0,
+          sheetGrabberVisible: true,
+          contentStyle: { backgroundColor: p.dark ? '#161616' : '#fff' },
+        }} />
         <Stack.Screen name="reader-appearance" options={{
           headerShown: false,
           presentation: Platform.OS === 'web' ? 'modal' : 'formSheet',
@@ -83,6 +92,6 @@ function AppNavigation() {
         <Stack.Screen name="settings" options={{ ...settingsChrome, title: t('设置', 'Settings') }} />
         <Stack.Screen name="font-size-setting" options={{ ...settingsChrome, title: t('阅读外观与排版', 'Reading & Appearance') }} />
       </Stack>
-    </ArticleZoomProvider></NativeGlassProvider></SessionProvider>
+    </VocabularySheetProvider></ArticleZoomProvider></NativeGlassProvider></SessionProvider>
   </ThemeProvider></PaletteProvider>
 }

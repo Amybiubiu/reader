@@ -4,12 +4,22 @@ export const articleWordWebScript = String.raw`
   const wordTokens = /[\p{L}\p{M}]+(?:['’‑-][\p{L}\p{M}]+)*/gu;
   const normalizeWord = (text) => text.normalize('NFC').toLowerCase().replace(/’/g, "'");
   let savedMarks = [];
+  let selectedWord;
+  let selectionMark;
+  const unwrap = (mark) => {
+    const parent = mark.parentNode;
+    mark.replaceWith(...mark.childNodes);
+    parent?.normalize();
+  };
+  const clearSelectionMark = () => {
+    if (!selectionMark) return;
+    if (selectionMark.classList.contains('reed-saved-word')) selectionMark.classList.remove('reed-selected-word');
+    else unwrap(selectionMark);
+    selectionMark = undefined;
+  };
   window.setReaderSavedWords = (words) => {
-    for (const mark of savedMarks) {
-      const parent = mark.parentNode;
-      mark.replaceWith(...mark.childNodes);
-      parent?.normalize();
-    }
+    clearSelectionMark();
+    for (const mark of savedMarks) unwrap(mark);
     savedMarks = [];
     const saved = new Set(words);
     if (saved.size) {
@@ -31,34 +41,53 @@ export const articleWordWebScript = String.raw`
         savedMarks.push(mark);
       }
     }
+    drawSelectionMark();
   };
 
   let sourceWord;
   let lastSourceOffset;
-  const locateSourceWord = () => {
-    if (!sourceWord) return;
+  const locateWord = (word) => {
+    if (!word) return;
     const nodes = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
     let cursor = 0;
     let start;
-    const end = sourceWord.character + sourceWord.word.length;
+    const end = word.character + word.word.length;
     for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
       const next = cursor + node.length;
-      if (!start && cursor <= sourceWord.character && sourceWord.character < next) {
-        start = [node, sourceWord.character - cursor];
+      if (!start && cursor <= word.character && word.character < next) {
+        start = [node, word.character - cursor];
       }
       if (start && end <= next) {
         const range = document.createRange();
         range.setStart(...start);
         range.setEnd(node, end - cursor);
-        if (normalizeWord(range.toString()) === normalizeWord(sourceWord.word)) return range;
+        if (normalizeWord(range.toString()) === normalizeWord(word.word)) return range;
         return;
       }
       cursor = next;
     }
   };
+  const drawSelectionMark = () => {
+    const range = locateWord(selectedWord);
+    if (!range) return;
+    const saved = range.startContainer.parentElement?.closest('mark.reed-saved-word');
+    if (saved && saved.contains(range.endContainer) && saved.textContent === range.toString()) {
+      selectionMark = saved;
+    } else {
+      if (range.startContainer !== range.endContainer) return;
+      selectionMark = document.createElement('mark');
+      range.surroundContents(selectionMark);
+    }
+    selectionMark.classList.add('reed-selected-word');
+  };
+  window.setReaderSelectedWord = (word) => {
+    clearSelectionMark();
+    selectedWord = word;
+    drawSelectionMark();
+  };
   const reportWordAnchor = () => {
     if (!canReport) return;
-    const rect = locateSourceWord()?.getClientRects()[0];
+    const rect = locateWord(sourceWord)?.getClientRects()[0];
     if (!rect) return;
     const offset = Math.max(0, rect.top - main.getBoundingClientRect().top);
     if (offset !== lastSourceOffset) {
@@ -114,7 +143,7 @@ export const articleWordWebScript = String.raw`
   };
   if (lookupEnabled) {
     let touch;
-    let savedTap;
+    let tap;
     let openedOnPress = false;
     const interactive = 'img,button,[role="button"],pre,code';
     const cancelPress = () => {
@@ -123,7 +152,7 @@ export const articleWordWebScript = String.raw`
     };
     main.addEventListener('pointerdown', (event) => {
       cancelPress();
-      clearTimeout(savedTap);
+      clearTimeout(tap);
       openedOnPress = false;
       if (!event.isPrimary || event.button !== 0 || event.target.closest(interactive)) return;
       const { clientX: x, clientY: y, pointerId: id } = event;
@@ -150,9 +179,9 @@ export const articleWordWebScript = String.raw`
         event.stopImmediatePropagation();
         return;
       }
-      if (event.detail > 1 || event.target.closest('a,' + interactive) || !event.target.closest('mark.reed-saved-word')) return;
+      if (isDoubleTap || event.detail > 1 || event.target.closest('a,' + interactive)) return;
       const hit = hitAt(event.target, event.clientX, event.clientY);
-      if (hit) savedTap = setTimeout(() => send('lookupWord', hit), 350);
+      if (hit) tap = setTimeout(() => send('lookupWord', hit), 350);
     }, true);
   }
 `

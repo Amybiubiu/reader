@@ -30,17 +30,7 @@ public final class ReedReaderTextModule: Module {
     Constant("supportsReadingFontStyles") { true }
     Constant("supportsDirectWordLookup") { true }
 
-    AsyncFunction("configureVocabularySheet") { [weak self] (dark: Bool) in
-      guard let controller = self?.appContext?.utilities?.currentViewController(),
-            controller.modalPresentationStyle == .formSheet,
-            let sheet = controller.sheetPresentationController else { return }
-      controller.overrideUserInterfaceStyle = dark ? .dark : .light
-      if controller.traitCollection.userInterfaceIdiom == .phone {
-        sheet.detents = [.medium(), .large()]
-        sheet.selectedDetentIdentifier = .medium
-        sheet.prefersGrabberVisible = true
-      }
-    }.runOnQueue(.main)
+    Constant("supportsWordSelection") { true }
 
     AsyncFunction("preparePullRefreshFeedback") { [weak self] () -> Void in
       self?.pullRefreshImpact.prepare()
@@ -60,6 +50,9 @@ public final class ReedReaderTextModule: Module {
       }
       Prop("savedWords") { (view: ReedReaderTextView, words: [String]?) in
         view.setSavedWords(words ?? [])
+      }
+      Prop("selectedWord") { (view: ReedReaderTextView, selection: ReaderWordAnchor?) in
+        view.setSelectedWord(selection)
       }
       Prop("wordAnchor") { (view: ReedReaderTextView, anchor: ReaderWordAnchor?) in
         view.setWordAnchor(anchor)
@@ -127,11 +120,13 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
   var lookupEnabled = false
   private let reader: SelectableReaderTextView
   private let wordHighlight = CAShapeLayer()
+  private let selectedHighlight = CAShapeLayer()
   private let wordPattern = try? NSRegularExpression(pattern: #"^[\p{L}\p{M}]+(?:['’‑-][\p{L}\p{M}]+)*$"#)
   private let wordTokens = try? NSRegularExpression(pattern: #"[\p{L}\p{M}]+(?:['’‑-][\p{L}\p{M}]+)*"#)
   private var savedWords = Set<String>()
   private var savedRanges: [NSRange] = []
   private var wordAnchor: ReaderWordAnchor?
+  private var selectedWord: ReaderWordAnchor?
   private var lastAnchorOffset: CGFloat?
   private var measuredWidth: CGFloat = 0
   private var measuredHeight: CGFloat = 0
@@ -140,7 +135,7 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
   private var document: ReaderTextDocument?
   private lazy var doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
   private lazy var wordPress = UILongPressGestureRecognizer(target: self, action: #selector(handleWordPress(_:)))
-  private lazy var savedWordTap = UITapGestureRecognizer(target: self, action: #selector(handleSavedWordTap(_:)))
+  private lazy var wordTap = UITapGestureRecognizer(target: self, action: #selector(handleWordTap(_:)))
 
   required init(appContext: AppContext? = nil) {
     if #available(iOS 16.0, *) {
@@ -163,6 +158,7 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
     reader.textContainer.lineFragmentPadding = 0
     reader.accessibilityIdentifier = "native-article-text-content"
     layer.addSublayer(wordHighlight)
+    layer.addSublayer(selectedHighlight)
     addSubview(reader)
 
     doubleTap.numberOfTapsRequired = 2
@@ -171,10 +167,11 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
     wordPress.minimumPressDuration = 0.45
     wordPress.delegate = self
     reader.addGestureRecognizer(wordPress)
-    savedWordTap.delegate = self
-    savedWordTap.cancelsTouchesInView = false
-    savedWordTap.require(toFail: doubleTap)
-    reader.addGestureRecognizer(savedWordTap)
+    wordTap.delegate = self
+    wordTap.cancelsTouchesInView = false
+    wordTap.require(toFail: doubleTap)
+    wordTap.require(toFail: wordPress)
+    reader.addGestureRecognizer(wordTap)
   }
 
   func setDocument(_ document: ReaderTextDocument) {
@@ -194,6 +191,11 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
     wordAnchor = anchor
     lastAnchorOffset = nil
     setNeedsLayout()
+  }
+
+  func setSelectedWord(_ selection: ReaderWordAnchor?) {
+    selectedWord = selection
+    updateSelectedHighlight()
   }
 
   func setSavedWords(_ words: [String]) {
@@ -228,7 +230,8 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
         onContentHeightChange(["height": height])
       }
     }
-    updateSavedHighlights()
+    renderHighlights(savedRanges, on: wordHighlight, color: UIColor.systemYellow.withAlphaComponent(0.30))
+    updateSelectedHighlight()
     updateWordAnchor()
   }
 
@@ -253,10 +256,19 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
       .filter { savedWords.contains(normalizedWord(source.substring(with: $0))) }
   }
 
-  private func updateSavedHighlights() {
+  private func updateSelectedHighlight() {
+    let range = selectedWord.flatMap { selection -> NSRange? in
+      let range = NSRange(location: selection.character, length: selection.word.utf16.count)
+      guard let input = inputRange(range), reader.text(in: input) == selection.word else { return nil }
+      return range
+    }
+    renderHighlights(range.map { [$0] } ?? [], on: selectedHighlight, color: UIColor.systemBlue.withAlphaComponent(0.30))
+  }
+
+  private func renderHighlights(_ ranges: [NSRange], on layer: CAShapeLayer, color: UIColor) {
     let path = CGMutablePath()
     if bounds.height > 1 {
-      for range in savedRanges {
+      for range in ranges {
         guard let selection = inputRange(range) else { continue }
         for fragment in reader.selectionRects(for: selection) where !fragment.rect.isEmpty {
           let rect = reader.convert(fragment.rect, to: self)
@@ -266,8 +278,8 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
     }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    wordHighlight.fillColor = UIColor.systemYellow.withAlphaComponent(0.30).cgColor
-    wordHighlight.path = path.isEmpty ? nil : path
+    layer.fillColor = color.cgColor
+    layer.path = path.isEmpty ? nil : path
     CATransaction.commit()
   }
 
@@ -281,6 +293,7 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
   }
 
   private func word(at point: CGPoint) -> NSRange? {
+    if let saved = savedWord(at: point) { return saved }
     guard reader.bounds.contains(point), let position = reader.closestPosition(to: point) else { return nil }
     for direction in [UITextDirection.storage(.forward), UITextDirection.storage(.backward)] {
       guard let range = reader.tokenizer.rangeEnclosingPosition(position, with: .word, inDirection: direction),
@@ -313,11 +326,8 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
   }
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    if gestureRecognizer === savedWordTap {
-      return lookupEnabled && reader.selectedRange.length == 0 && savedWord(at: touch.location(in: reader)) != nil
-    }
-    if gestureRecognizer === wordPress {
-      return lookupEnabled && word(at: touch.location(in: reader)) != nil
+    if gestureRecognizer === wordTap || gestureRecognizer === wordPress {
+      return lookupEnabled && reader.selectedRange.length == 0 && word(at: touch.location(in: reader)) != nil
     }
     return gestureRecognizer !== doubleTap || reader.selectedRange.length == 0
   }
@@ -345,8 +355,8 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate {
     onArticleDoubleTap(["x": point.x, "y": point.y])
   }
 
-  @objc private func handleSavedWordTap(_ gesture: UITapGestureRecognizer) {
-    guard gesture.state == .recognized, let range = savedWord(at: gesture.location(in: reader)) else { return }
+  @objc private func handleWordTap(_ gesture: UITapGestureRecognizer) {
+    guard gesture.state == .recognized, let range = word(at: gesture.location(in: reader)) else { return }
     openVocabulary(for: range)
   }
 

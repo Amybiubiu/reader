@@ -19,7 +19,7 @@ import { ArticlePhotoViewer, type ArticlePhotoSelection } from '../../components
 import { ArticleReaderBody } from '../../components/ArticleReaderBody'
 import { ArticleReadingCelebration } from '../../components/ArticleReadingCelebration'
 import { ArticleReadingProgress } from '../../components/ArticleReadingProgress'
-import { ArticleVocabularyDialog } from '../../components/ArticleVocabularyDialog'
+import { useVocabularySheet } from '../../components/ArticleVocabularyDialog'
 import { BackButton, backButtonInset, backButtonSize } from '../../components/BackButton'
 import { GlassControlSurface, GlassEdgeBlur, SystemHomeScrollEdge, hasGlassEdgeBlur, hasSoftScrollEdgeStyle } from '../../components/GlassControl'
 import { NativeCommentKeyboardDock, canRenderNativeArticleText } from '../../components/NativeArticleText'
@@ -62,7 +62,6 @@ type TranslationReply = { articleId: number; viewerId?: number; attempt: number;
 type SavedSummary = { articleId: number; viewerId?: number; text?: string }
 type ReadingPosition = { typography: string; edition: string; progress: number; belowBody: number; reflowed: boolean }
 type BodyFrame = { y: number; height: number }
-type WordLookup = PostWordHit & { collected: boolean; meaning: string; operationId: string; edition: 'original' | 'translated' }
 const autoTranslationWaitMs = 180
 const emptyBody = { html: '', images: [] as string[] }
 const minimumEditorHeight = 44
@@ -203,8 +202,9 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const measuredBody = useRef('')
   const [laidOutBody, setLaidOutBody] = useState('')
   const [preloadedUrl, setPreloadedUrl] = useState<string>()
-  const [lookup, setLookup] = useState<WordLookup>()
-  const [lookupFailed, setLookupFailed] = useState(false)
+  const [selectedWord, setSelectedWord] = useState<PostWordHit>()
+  const [, setVocabularySheet] = useVocabularySheet()
+  const lookupTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [vocabulary, setVocabulary] = useState<VocabularyWord[]>([])
   const verifyBookmark = useRef(false)
   const verifyEdit = useRef(false)
@@ -339,6 +339,13 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       try { setVocabulary(store.listWords()) } catch {}
     }
   }, [store]))
+  useFocusEffect(useCallback(() => {
+    setSelectedWord(undefined)
+    return () => {
+      clearTimeout(lookupTimer.current)
+      lookupTimer.current = undefined
+    }
+  }, []))
   const savedWords = useMemo(() => vocabulary.map(({ word }) => word), [vocabulary])
   const readingId = postReadingId(numericId)
   const savedEdition = reading.data?.progress?.location.layoutKey.match(/^post:(original|translated):/)?.[1]
@@ -359,7 +366,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       // Cached translated text is optional for reading the original article.
     }
   }, [preparedTranslation, resolved, store, viewerId])
-  const canRead = !browserVisible && !composer && !gallery && !lookup && focused
+  const canRead = !browserVisible && !composer && !gallery && !selectedWord && focused
   const checkpoint = useReadingCheckpoint(readingId, store, reading.data?.progress ?? null, canRead)
   const { record, flush } = checkpoint
   useEffect(() => {
@@ -446,7 +453,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     }
     saveReadingOffset(offset)
   }
-  const swipeBackBlocked = browserVisible || composer || !!gallery || !!lookup
+  const swipeBackBlocked = browserVisible || composer || !!gallery || !!selectedWord
   // The native zoom patch uses the bounded side to pick the horizontal back direction.
   const swipeBounds = I18nManager.isRTL
     ? { minX: 0, horizontalOnly: true }
@@ -912,46 +919,40 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   }
 
   function chooseVocabulary(hit: PostWordHit) {
-    if (!store || !focused || browserVisible || composer || gallery || showingSummary || lookup) return
-    try {
-      const term = normalizeVocabularyWord(hit.word)
-      if (!term || term.length > 200) return
-      const saved = vocabulary.find((entry) => entry.word === term)
-      setLookup({
-        ...hit, word: term, collected: !!saved, meaning: saved?.meaning || chineseDefinitionForWord(numericId, term) || '',
-        operationId: randomUUID(), edition: showingTranslation ? 'translated' : 'original',
-      })
-      setLookupFailed(false)
-    } catch {
-      setNotice(t('无法查询这个词，请重试', 'Couldn’t look up this word. Try again.'))
-    }
-  }
-
-  function saveVocabulary(meaning: string) {
-    if (!lookup || !store) return
-    try {
-      store.saveWord(lookup.operationId, {
-        word: lookup.word, meaning, articleId: readingId, paragraph: 0, character: lookup.character,
-        edition: lookup.edition, sourceOffsetY: lookup.offsetY,
-      })
-      setVocabulary(store.listWords())
-      setLookup(undefined)
-      setNotice(t('已加入生词本', 'Saved to Vocabulary'))
-    } catch {
-      setLookupFailed(true)
-    }
-  }
-
-  function removeVocabulary() {
-    if (!lookup || !store) return
-    try {
-      store.deleteWord(lookup.operationId, lookup.word)
-      setVocabulary((words) => words.filter(({ word }) => word !== lookup.word))
-      setLookup(undefined)
-      setNotice(t('已从生词本移除', 'Removed from Vocabulary'))
-    } catch {
-      setLookupFailed(true)
-    }
+    if (!store || !focused || browserVisible || composer || gallery || showingSummary || selectedWord || lookupTimer.current) return
+    const term = normalizeVocabularyWord(hit.word)
+    if (!term || term.length > 200) return
+    const saved = vocabulary.find((entry) => entry.word === term)
+    setSelectedWord(hit)
+    // Give the native text or WebView a frame to paint the selection before presenting the sheet.
+    lookupTimer.current = setTimeout(() => {
+      lookupTimer.current = undefined
+      try {
+        const operationId = randomUUID()
+        setVocabularySheet({
+          word: hit.word,
+          collected: !!saved,
+          meaning: saved?.meaning || chineseDefinitionForWord(numericId, term) || '',
+          onSave(meaning) {
+            store.saveWord(operationId, {
+              word: term, meaning, articleId: readingId, paragraph: 0, character: hit.character,
+              edition: showingTranslation ? 'translated' : 'original', sourceOffsetY: hit.offsetY,
+            })
+            setVocabulary(store.listWords())
+            setNotice(t('已加入生词本', 'Saved to Vocabulary'))
+          },
+          onRemove() {
+            store.deleteWord(operationId, term)
+            setVocabulary((words) => words.filter(({ word }) => word !== term))
+            setNotice(t('已从生词本移除', 'Removed from Vocabulary'))
+          },
+        })
+        router.push('/word-lookup')
+      } catch {
+        setSelectedWord(undefined)
+        setNotice(t('无法查询这个词，请重试', 'Couldn’t look up this word. Try again.'))
+      }
+    }, 130)
   }
 
   function switchArticle(nextId: number) {
@@ -1271,7 +1272,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
               }}
               onLookupWord={store && !showingSummary ? chooseVocabulary : undefined}
               savedWords={showingSummary ? undefined : savedWords}
-              wordAnchor={wordRoute?.anchor}
+              wordAnchor={wordRoute?.anchor} selectedWord={selectedWord}
               onWordAnchorOffset={wordRoute ? setSourceY : undefined}
               onLink={openInArticleBrowser} onDoubleTap={() => reactLike(true)} onImage={(url) => {
                 const index = body.images.indexOf(url)
@@ -1403,9 +1404,6 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     <AnchoredMenu anchor={commentMenu} actions={commentMenu ? commentActions(commentMenu.comment) : []}
       onClose={() => setCommentMenu(undefined)} variant="comment" />
   </>}
-  {lookup && <ArticleVocabularyDialog word={lookup.word} meaning={lookup.meaning}
-    collected={lookup.collected} failed={lookupFailed} onClose={() => setLookup(undefined)}
-    onSave={saveVocabulary} onRemove={removeVocabulary} />}
   {focused && checkpoint.completion && <ArticleReadingCelebration completion={checkpoint.completion}
     bottom={footerBottom + actionHeight + 12} onDone={checkpoint.dismissCompletion} />}
   </Page>

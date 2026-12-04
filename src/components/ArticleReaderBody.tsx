@@ -57,7 +57,7 @@ function webTypography(fontStyle: ReadingFontStyle, language: string | undefined
 }
 
 export function ArticleReaderBody({ text, richHtml, fallback, language, color, background, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, size, lineHeight, paragraphSpacing,
-  readerFontStyle, onHeight, onLink, onImage, onDoubleTap, onLookupWord, savedWords = noSavedWords, wordAnchor, onWordAnchorOffset }: {
+  readerFontStyle, onHeight, onLink, onImage, onDoubleTap, onLookupWord, savedWords = noSavedWords, wordAnchor, selectedWord, onWordAnchorOffset }: {
   text?: string
   richHtml?: string
   fallback?: ReactNode
@@ -80,6 +80,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   onLookupWord?: (hit: PostWordHit) => void
   savedWords?: readonly string[]
   wordAnchor?: Pick<PostWordHit, 'word' | 'character'>
+  selectedWord?: PostWordHit
   onWordAnchorOffset?: (offsetY: number) => void
 }) {
   const { t } = useI18n()
@@ -132,6 +133,10 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     webview.current?.injectJavaScript(`window.setReaderSavedWords?.(${JSON.stringify(savedWords)});true;`)
   }, [savedWords])
 
+  const applySelectedWord = useCallback(() => {
+    webview.current?.injectJavaScript(`window.setReaderSelectedWord?.(${JSON.stringify(selectedWord ?? null)});true;`)
+  }, [selectedWord])
+
   const paragraphs = useMemo(() => text?.replace(/\r\n?/g, '\n').trim().split(/\n{2,}/) ?? [], [text])
   const document = useMemo(() => {
     if (nativeText) return null
@@ -155,8 +160,10 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   main{touch-action:manipulation;}
   .reed-lookup{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;}
   .reed-lookup pre,.reed-lookup code{-webkit-user-select:text;user-select:text;}
-  mark.reed-saved-word{background-color:rgba(240,186,58,0.36);color:inherit;border-radius:4px;
+  mark.reed-saved-word,mark.reed-selected-word{color:inherit;border-radius:4px;
     -webkit-box-decoration-break:clone;box-decoration-break:clone;}
+  mark.reed-saved-word{background-color:rgba(240,186,58,0.36);}
+  mark.reed-selected-word{background-color:rgba(0,122,255,0.28);}
   p{margin:0 0 ${paragraphSpacing}px;hanging-punctuation:allow-end last;}
   main > :last-child,blockquote > :last-child,li > :last-child,figure > :last-child{margin-bottom:0;}
   main > :first-child{margin-top:0;}
@@ -204,6 +211,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   const send = (kind, value) => window.ReactNativeWebView?.postMessage(JSON.stringify({kind,value}));
   const lookupEnabled = ${lookupEnabled};
   let canReport = false;
+  let isDoubleTap = false;
   ${articleWordWebScript}
   const reportHeight = () => {
     if (!canReport) return;
@@ -242,6 +250,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     || event.target.closest('a,img,button,[role="button"],.article-table,pre,code');
   const resetTap = () => { touch = undefined; firstTap = undefined; };
   main.addEventListener('pointerdown',(event) => {
+    isDoubleTap = false;
     if (ignore(event)) { resetTap(); return; }
     touch = { id:event.pointerId, x:event.clientX, y:event.clientY, at:performance.now() };
   },{passive:true});
@@ -261,6 +270,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     const point = { x:event.clientX, y:event.clientY, at };
     if (firstTap && at-firstTap.at<=350 && Math.hypot(point.x-firstTap.x,point.y-firstTap.y)<=28) {
       firstTap = undefined;
+      isDoubleTap = true;
       send('doubleTap',point);
     } else firstTap = point;
   },{passive:true});
@@ -291,6 +301,9 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   useEffect(() => {
     if (document) applySavedWords()
   }, [applySavedWords, document])
+  useEffect(() => {
+    if (document) applySelectedWord()
+  }, [applySelectedWord, document])
 
   const ready = height != null && !failed
   useEffect(() => {
@@ -312,7 +325,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
       <NativeArticleText text={nativeText} color={color} background={background} size={size} lineHeight={lineHeight}
         paragraphSpacing={paragraphSpacing} language={language} fontStyle={waitingForNativeFont ? 'sans' : readerFontStyle}
         chineseSerifLoaded={nativeFont === true}
-        savedWords={savedWords} wordAnchor={wordAnchor}
+        savedWords={savedWords} wordAnchor={wordAnchor} selectedWord={selectedWord}
         onLookupWord={onLookupWord} onWordAnchorOffset={onWordAnchorOffset}
         onDoubleTap={reactAt} onHeight={(next) => {
           setHeight(next)
@@ -333,6 +346,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
               applyTypography()
               applyWordAnchor()
               applySavedWords()
+              applySelectedWord()
             } else if (kind === 'height' && typeof value === 'number' && Number.isFinite(value) && value > 1) {
               setHeight(Math.ceil(value))
             } else if (kind === 'wordAnchorOffset' && Number.isFinite(value) && value >= 0) {
