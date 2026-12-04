@@ -1,17 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { router, useLocalSearchParams, useNavigation } from 'expo-router'
+import { useCallback, useEffect, useState } from 'react'
+import { router, useIsFocused, useLocalSearchParams, useNavigation } from 'expo-router'
 import {
-  Animated, Easing, PanResponder, Platform, Pressable, ScrollView, StyleSheet, View, findNodeHandle,
-  useWindowDimensions, type ViewStyle,
+  Animated, Pressable, StyleSheet, View, findNodeHandle,
+  useWindowDimensions, type ScrollView, type ViewStyle,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useReduceMotion } from '../../components/AnchoredMenu'
 import { useReportTabReady } from '../../components/DeferredTabPreload'
 import { Feed } from '../../components/Feed'
+import { FeedSkeleton } from '../../components/FeedStates'
 import { GlassControlSurface, hasSoftScrollEdgeStyle, SystemHomeChannelLabel, SystemHomeScrollEdge } from '../../components/GlassControl'
 import { ReedGlyph } from '../../components/ReedGlyph'
 import { Avatar, Page, Text } from '../../components/ui'
 import { useI18n } from '../../lib/i18n'
+import { usePagedTabs } from '../../lib/usePagedTabs'
 import { useAllowTextScaling, usePalette, useSession } from '../../lib/state'
 import { useNativeGlass } from '../../lib/useNativeGlass'
 import { Following } from '../../screens/Following'
@@ -29,15 +31,15 @@ const toolbarGap = 10
 const toolbarButtonWidth = 44
 const toolbarSurfaceInset = (toolbarButtonWidth - toolbarControlHeight) / 2
 const topicBarHeight = 40
-const lastPage = tabs.length - 1
-const clampPage = (position: number) => Math.max(0, Math.min(lastPage, position))
+type Channel = typeof tabs[number]
 
 export default function Home() {
   const { locale, t } = useI18n()
   const { homeTab } = useLocalSearchParams<{ homeTab?: string }>()
   const navigation = useNavigation<{ setParams: (params: { homeTab?: string }) => void }>()
-  const requestedPage = tabs.findIndex(({ key }) => key === homeTab)
-  const initialPage = Math.max(0, requestedPage)
+  const focused = useIsFocused()
+  const requestedChannel = tabs.find(({ key }) => key === homeTab)
+  const [initialChannel] = useState(() => requestedChannel ?? tabs[0])
   const p = usePalette()
   const glass = useNativeGlass()
   const allowTextScaling = useAllowTextScaling()
@@ -51,115 +53,78 @@ export default function Home() {
   const { width, fontScale } = useWindowDimensions()
   const topicGap = locale === 'zh-CN' ? 14 : width < 360 || fontScale > 1.25 ? 18 : 28
   const [pageWidth, setPageWidth] = useState(width)
-  const [selected, setSelected] = useState(initialPage)
+  const [selected, setSelected] = useState(initialChannel)
   const [pagerScrollHost, setPagerScrollHost] = useState<number | null>(null)
-  const bindPager = useCallback((pager: ScrollView | null) => {
-    setPagerScrollHost(findNodeHandle(pager))
-  }, [])
-  const [visited, setVisited] = useState(() => new Set([initialPage]))
+  const [mountedChannels, setMountedChannels] = useState(() => new Set([initialChannel]))
   const [scrollToTop, setScrollToTop] = useState(0)
   const [tabPositions, setTabPositions] = useState([24, 82, 140])
   const reduceMotion = useReduceMotion()
-  const [position] = useState(() => new Animated.Value(initialPage))
-  const selectedRef = useRef(initialPage)
-  const drag = useRef<{ start: number; origin: number; distance: number } | null>(null)
-  const settings = useRef({ pageWidth, reduceMotion })
-  settings.current = { pageWidth, reduceMotion }
-
-  const visit = useCallback((...pages: number[]) => {
-    setVisited((previous) => {
-      const next = pages.filter((index) => index >= 0 && index < tabs.length && !previous.has(index))
-      return next.length ? new Set([...previous, ...next]) : previous
-    })
+  const mountChannel = useCallback((channel: Channel) => {
+    setMountedChannels((previous) => previous.has(channel) ? previous : new Set([...previous, channel]))
   }, [])
 
-  const settle = useCallback((index: number) => {
-    drag.current = null
-    selectedRef.current = index
-    visit(index)
-    setSelected(index)
-    if (settings.current.reduceMotion) {
-      position.setValue(index)
-      return
-    }
-    Animated.timing(position, {
-      toValue: index, duration: 230, easing: Easing.out(Easing.cubic),
-      useNativeDriver: Platform.OS !== 'web', isInteraction: false,
-    }).start()
-  }, [position, visit])
+  const activateChannel = useCallback((channel: Channel) => {
+    mountChannel(channel)
+    setSelected(channel)
+  }, [mountChannel])
+  const { underline: page, pagerRef, pagerProps, settledPage, select } = usePagedTabs({
+    tabs, tab: selected, width: pageWidth, enabled: focused, reduced: reduceMotion, activate: activateChannel,
+  })
+  const bindPager = useCallback((pager: ScrollView | null) => {
+    pagerRef.current = pager
+    setPagerScrollHost(findNodeHandle(pager))
+  }, [pagerRef])
 
   useEffect(() => {
-    if (requestedPage < 0) return
-    if (requestedPage !== selectedRef.current) settle(requestedPage)
+    if (!requestedChannel) return
+    select(requestedChannel)
     // Consume the request so reopening the same link can switch tabs again.
     navigation.setParams({ homeTab: undefined })
-  }, [navigation, requestedPage, settle])
+  }, [navigation, requestedChannel, select])
 
-  function chooseTab(index: number) {
-    if (index === selectedRef.current) {
-      setScrollToTop((previous) => previous + 1)
-      return
+  useEffect(() => {
+    if (!focused || settledPage === null) return
+    const next = [tabs[settledPage + 1], tabs[settledPage - 1]].find((channel) => channel && !mountedChannels.has(channel))
+    if (!next) return
+    let idle: number | undefined
+    const warm = () => mountChannel(next)
+    const timer = setTimeout(() => {
+      if (typeof requestIdleCallback === 'function') idle = requestIdleCallback(warm)
+      else warm()
+    }, 150)
+    return () => {
+      clearTimeout(timer)
+      if (idle !== undefined) cancelIdleCallback(idle)
     }
-    settle(index)
-  }
+  }, [focused, mountChannel, mountedChannels, settledPage])
 
-  const [pan] = useState(() => PanResponder.create({
-    // Native vertical lists keep their gestures until the motion is clearly horizontal.
-    onMoveShouldSetPanResponderCapture: (_, { dx, dy, numberActiveTouches }) => {
-      if (numberActiveTouches !== 1 || Math.abs(dx) < 7 || Math.abs(dx) <= Math.abs(dy) * 1.4) return false
-      return dx < 0 ? selectedRef.current < lastPage : selectedRef.current > 0
-    },
-    onPanResponderGrant: () => {
-      const start = selectedRef.current
-      const gesture = { start, origin: start, distance: 0 }
-      drag.current = gesture
-      visit(start - 1, start + 1)
-      position.stopAnimation((current) => {
-        if (drag.current !== gesture) return
-        gesture.origin = current
-        position.setValue(clampPage(current - gesture.distance / settings.current.pageWidth))
-      })
-    },
-    onPanResponderMove: (_, { dx }) => {
-      const gesture = drag.current
-      if (!gesture) return
-      gesture.distance = dx
-      position.setValue(clampPage(gesture.origin - dx / settings.current.pageWidth))
-    },
-    onPanResponderRelease: (_, { dx, vx }) => {
-      const start = drag.current?.start
-      if (start === undefined) return
-      const distance = Math.abs(dx)
-      const turnPage = distance >= settings.current.pageWidth * 0.26
-        || (distance > 18 && Math.abs(vx) > 0.35 && Math.sign(dx) === Math.sign(vx))
-      settle(turnPage ? clampPage(start - Math.sign(dx)) : start)
-    },
-    onPanResponderTerminate: () => settle(selectedRef.current),
-  }))
-  const underline = position.interpolate({
+  const underline = page.interpolate({
     inputRange: tabs.map((_, index) => index),
     outputRange: tabPositions,
     extrapolate: 'clamp',
   })
   const header = <>
     <View pointerEvents="box-none" accessibilityRole="tablist" style={[styles.tabs, { top: channelsTop, gap: topicGap }]}>
-      {tabs.map(({ key, zh, en }, index) => <Pressable key={key} testID={`home-channel-${key}`}
-        accessibilityRole="tab" accessibilityLabel={t(zh, en)}
-        accessibilityState={{ selected: selected === index }}
+      {tabs.map((channel, index) => <Pressable key={channel.key} testID={`home-channel-${channel.key}`}
+        accessibilityRole="tab" accessibilityLabel={t(channel.zh, channel.en)}
+        accessibilityState={{ selected: selected === channel }}
         onLayout={({ nativeEvent: { layout } }) => {
           if (!layout.width) return
           const position = layout.x + (layout.width - underlineWidth) / 2
           setTabPositions((previous) => previous[index] === position ? previous
             : previous.map((value, current) => current === index ? position : value))
         }}
-        onPress={() => chooseTab(index)} style={styles.tab}>
+        onPress={() => {
+          if (selected === channel && settledPage === index) setScrollToTop((previous) => previous + 1)
+          else select(channel)
+        }} style={styles.tab}>
         <View pointerEvents="none">
           {/* React Native sizes the tab; UIKit sees the UILabel that determines the scroll-edge shape. */}
           <Text dynamicTypeRamp="headline" maxFontSizeMultiplier={1.4} numberOfLines={1}
-            style={[styles.topicLabel, { color: ChannelLabel ? 'transparent' : selected === index ? p.foreground : p.secondary }]}>
-            {t(zh, en)}</Text>
+            style={[styles.topicLabel, { color: ChannelLabel ? 'transparent' : selected === channel ? p.foreground : p.secondary }]}>
+            {t(channel.zh, channel.en)}</Text>
           {ChannelLabel && <ChannelLabel pointerEvents="none" style={StyleSheet.absoluteFillObject}
-            title={t(zh, en)} ink={selected === index ? p.foreground : p.secondary} scalesText={allowTextScaling} />}
+            title={t(channel.zh, channel.en)} ink={selected === channel ? p.foreground : p.secondary} scalesText={allowTextScaling} />}
         </View>
       </Pressable>)}
       <Animated.View pointerEvents="none" style={[styles.underline, {
@@ -171,27 +136,27 @@ export default function Home() {
     </View>
   </>
   const headerStyle = [styles.headerLayer, { height: feedTopInset }]
-  const pages = <Animated.View style={[styles.pages, { width: pageWidth * tabs.length,
-    transform: [{ translateX: position.interpolate({ inputRange: [0, lastPage], outputRange: [0, -lastPage * pageWidth] }) }] }]}>
-    {tabs.map(({ key }, index) => <View key={key} style={{ width: pageWidth }}
-      pointerEvents={selected === index ? 'auto' : 'none'} accessibilityElementsHidden={selected !== index}
-      importantForAccessibility={selected === index ? 'auto' : 'no-hide-descendants'}>
-      {visited.has(index) && (key === 'follow'
-        ? <Following visible={selected === index} scrollToTop={scrollToTop} contentTopInset={feedTopInset} />
-        : <Feed kind={key} visible={selected === index} scrollToTop={scrollToTop} contentTopInset={feedTopInset}
-          onFirstReady={key === 'today' ? onTodayReady : undefined} />)}
-    </View>)}
-  </Animated.View>
   return <Page>
-    <View style={styles.pager} {...pan.panHandlers}
+    <View style={styles.pager}
       onLayout={({ nativeEvent: { layout } }) => {
         if (layout.width > 0) setPageWidth(layout.width)
       }}>
-      {/* Keep the system edge on one stationary viewport while its feed pages move underneath. */}
-      {HomeEdge ? <ScrollView ref={bindPager} horizontal style={styles.pager}
-        contentContainerStyle={styles.pagerContent} scrollEnabled={false} scrollsToTop={false}
-        showsHorizontalScrollIndicator={false} automaticallyAdjustsScrollIndicatorInsets={false}
-        contentInsetAdjustmentBehavior="never">{pages}</ScrollView> : pages}
+      <Animated.ScrollView ref={bindPager} {...pagerProps} style={styles.pager} contentContainerStyle={styles.pagerContent}>
+        {tabs.map((channel) => {
+          const visible = selected === channel
+          const animateEntrance = channel === initialChannel
+          return <View key={channel.key} style={{ width: pageWidth }}
+            pointerEvents={visible ? 'auto' : 'none'} accessibilityElementsHidden={!visible}
+            importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}>
+            {mountedChannels.has(channel)
+              ? channel.key === 'follow'
+                ? <Following visible={visible} scrollToTop={scrollToTop} contentTopInset={feedTopInset} animateEntrance={animateEntrance} />
+                : <Feed kind={channel.key} visible={visible} scrollToTop={scrollToTop} contentTopInset={feedTopInset}
+                  animateEntrance={animateEntrance} onFirstReady={channel.key === 'today' ? onTodayReady : undefined} />
+              : <View style={{ paddingTop: feedTopInset }}><FeedSkeleton active={false} count={3} detailed={false} /></View>}
+          </View>
+        })}
+      </Animated.ScrollView>
     </View>
     {HomeEdge
       ? <HomeEdge pointerEvents="box-none" style={headerStyle} softStyle={hasSoftScrollEdgeStyle || undefined}
@@ -265,6 +230,5 @@ const styles = StyleSheet.create({
   topicLabel: { textAlign: 'center', fontSize: 16, fontWeight: '500' },
   underline: { width: underlineWidth, height: 3, borderRadius: 1.5, position: 'absolute', left: 0, bottom: 5 },
   pager: { flex: 1, overflow: 'hidden' },
-  pagerContent: { flexGrow: 1 },
-  pages: { flex: 1, flexDirection: 'row' },
+  pagerContent: { flexGrow: 1, alignItems: 'stretch' },
 })

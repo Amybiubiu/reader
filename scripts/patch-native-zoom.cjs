@@ -66,69 +66,6 @@ const transition = join(linkPreview, 'LinkZoomTransition.swift')
 const oldDirectionCheck = directionCheck.replace('guard inward', 'guard context.willBegin, inward')
 patch(transition, checkLocation, directionCheck, oldDirectionCheck)
 
-const enabler = 'class LinkZoomTransitionEnabler: LinkZoomExpoView {'
-const returnEnabler = `private final class ReedZoomReturnAnchor: UIView {}
-
-${enabler}
-  private var returnTransitionStarted = false`
-const stableEnabler = `private final class ReedZoomAnchor: UIView {}
-
-${enabler}`
-patch(transition, enabler, `private final class ReedZoomAnchor: UIView {
-  private weak var cardCover: UIView?
-  private weak var movingPreview: UIImageView?
-
-  func prepareMovingPreview(_ image: UIImage, in controller: UIViewController, alignment: CGRect) {
-    guard movingPreview == nil, !alignment.isEmpty, let detailView = controller.viewIfLoaded
-    else { return }
-
-    let preview = UIImageView(frame: alignment)
-    preview.image = image
-    detailView.addSubview(preview)
-    movingPreview = preview
-  }
-
-  func reserveCardSlot(duringDismissalOf controller: UIViewController) {
-    guard cardCover == nil, movingPreview != nil, let card = superview, let background = card.backgroundColor,
-      let coordinator = controller.transitionCoordinator, coordinator.initiallyInteractive,
-      !coordinator.isCancelled, coordinator.viewController(forKey: .from) === controller
-    else { return }
-
-    let cover = UIView(frame: card.bounds)
-    cover.backgroundColor = background
-    cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    cover.isUserInteractionEnabled = false
-    guard coordinator.animate(alongsideTransition: nil, completion: { [weak self, weak cover] _ in
-      self?.movingPreview?.removeFromSuperview()
-      cover?.removeFromSuperview()
-    }) else { return }
-    cardCover = cover
-    card.insertSubview(cover, belowSubview: self)
-    coordinator.notifyWhenInteractionChanges { [weak cover] context in
-      guard let cover, !context.isCancelled else { return }
-      // Blend the live row in as the moving preview reaches its slot.
-      UIView.animate(withDuration: 0.10, delay: context.transitionDuration * 0.4,
-        options: [.curveEaseInOut, .allowUserInteraction]) {
-        cover.alpha = 0
-      }
-    }
-  }
-
-  func discardUnusedPreview() {
-    if cardCover == nil { movingPreview?.removeFromSuperview() }
-  }
-}
-
-${enabler}
-  private var cardPreview: UIImage?`, [returnEnabler, stableEnabler])
-
-patch(transition,
-  '        controller.preferredTransition = .zoom(options: options) { _ in',
-  '        controller.preferredTransition = .zoom(options: options) { context in',
-  '        controller.preferredTransition = .zoom(options: options) { [weak navigation = controller.navigationController] context in')
-const sourceReturn = `          return view
-        }
-        return`
 const alignmentProvider = `        options.alignmentRectProvider = { context in
           guard
             let sourceInfo = self.sourceRepository?.getSource(
@@ -153,109 +90,24 @@ const alignmentProvider = `        options.alignmentRectProvider = { context in
           }
           return rect
         }`
-patch(transition, alignmentProvider, `        options.alignmentRectProvider = { context in
-          self.zoomAlignmentRect(in: context.zoomedViewController)
-        }`)
-patch(transition,
-  '          options.interactiveDismissShouldBegin = { context in',
-  '          options.interactiveDismissShouldBegin = { [weak self, weak controller] context in')
-const dismissalBoundsEnd = `            if let maxY = rect.maxY, location.y > maxY { return false }
-            return true`
-patch(transition, dismissalBoundsEnd, `            if let maxY = rect.maxY, location.y > maxY { return false }
-            if context.willBegin, let controller {
-              self?.prepareCardSlot(in: controller)
-            }
-            return true`)
-const adjustAlignment = '  private func calculateAdjustedRect('
-patch(transition, adjustAlignment, `  private func zoomAlignmentRect(in controller: UIViewController) -> CGRect? {
-    guard let source = sourceRepository?.getSource(identifier: zoomTransitionSourceIdentifier) else { return nil }
-    guard let target = alignmentViewRepository?.get(identifier: zoomTransitionSourceIdentifier) else {
-      return source.alignment
-    }
-    let rect = target.convert(target.bounds, to: controller.view)
-    if source.animateAspectRatioChange, let view = source.view {
-      return calculateAdjustedRect(rect, toMatch: view.bounds.size)
-    }
-    return rect
-  }
 
-${adjustAlignment}`)
-const resolveAlignment = '  private func zoomAlignmentRect(in controller: UIViewController) -> CGRect? {'
-patch(transition, resolveAlignment, `  private func prepareCardSlot(in controller: UIViewController) {
-    guard let cardPreview, let source = sourceRepository?.getSource(identifier: zoomTransitionSourceIdentifier),
-      source.animateAspectRatioChange,
-      let anchor = source.view?.subviews.first(where: { $0 is ReedZoomAnchor }) as? ReedZoomAnchor,
-      let alignment = zoomAlignmentRect(in: controller)
-    else { return }
-    // Put the artwork into the outgoing page before UIKit captures it for the zoom.
-    anchor.prepareMovingPreview(cardPreview, in: controller, alignment: alignment)
-    DispatchQueue.main.async { [weak anchor, weak controller] in
-      if let controller { anchor?.reserveCardSlot(duringDismissalOf: controller) }
-      anchor?.discardUnusedPreview()
-    }
-  }
-
-  private func captureCardPreview(from card: UIView) {
-    guard cardPreview == nil, card.window != nil, !card.bounds.isEmpty else { return }
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = 2
-    format.opaque = true
-    var captured = false
-    let image = UIGraphicsImageRenderer(bounds: card.bounds, format: format).image { _ in
-      captured = card.drawHierarchy(in: card.bounds, afterScreenUpdates: false)
-    }
-    if captured { cardPreview = image }
-  }
-
-${resolveAlignment}`)
-const returnWithHandoff = `          let zoomed = context.zoomedViewController
-          let coordinator = zoomed.transitionCoordinator
-          if !self.returnTransitionStarted, zoomed.isMovingFromParent || coordinator?.viewController(forKey: .from) === zoomed {
-            self.returnTransitionStarted = true
-            coordinator?.animate(alongsideTransition: nil) { [weak self] result in
-              if result.isCancelled { self?.returnTransitionStarted = false }
-            }
-          }
-          let isReturning = self.returnTransitionStarted
-            || (navigation?.topViewController === context.sourceViewController && zoomed.viewIfLoaded?.window != nil)
-          // UIKit can ask again after the controller detaches. Keep the same full-card
-          // geometry, and let the live Feed draw the moving row while Zoom settles.
-          if isReturning {
-            if let anchor = view.subviews.first(where: { $0 is ReedZoomReturnAnchor }) { return anchor }
-            let anchor = ReedZoomReturnAnchor(frame: view.bounds)
-            anchor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            anchor.isUserInteractionEnabled = false
-            anchor.backgroundColor = .clear
-            view.addSubview(anchor)
-            return anchor
-          }
-${sourceReturn}`
-const sourceWithAnchor = `          // Give UIKit the card geometry without letting it hide the live card.
-          if let anchor = view.subviews.first(where: { $0 is ReedZoomAnchor }) { return anchor }
-          let anchor = ReedZoomAnchor(frame: view.bounds)
-          anchor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-          anchor.isUserInteractionEnabled = false
-          view.addSubview(anchor)
-          return anchor
-        }
-        return`
-patch(transition, sourceReturn, `          let anchor: ReedZoomAnchor
-          if let existing = view.subviews.first(where: { $0 is ReedZoomAnchor }) as? ReedZoomAnchor {
-            anchor = existing
-          } else {
-            anchor = ReedZoomAnchor(frame: view.bounds)
-            anchor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            anchor.isUserInteractionEnabled = false
-            view.addSubview(anchor)
-          }
-          if sourceInfo?.animateAspectRatioChange == true {
-            let zoomed = context.zoomedViewController
-            if zoomed.isMovingFromParent || zoomed.transitionCoordinator?.viewController(forKey: .from) === zoomed {
-              anchor.reserveCardSlot(duringDismissalOf: zoomed)
-            } else {
-              self.captureCardPreview(from: view)
-            }
-          }
-          return anchor
-        }
-        return`, [returnWithHandoff, sourceWithAnchor])
+// Older installations drew a card bitmap in the outgoing detail. Restore the SDK's
+// live source provider so UIKit owns both the artwork and its cancellation lifecycle.
+const patchedSource = readFileSync(transition, 'utf8')
+const legacyHandoff = /ReedZoom(?:Return)?Anchor|returnTransitionStarted|cardPreview|movingPreview|prepareCardSlot|zoomAlignmentRect/
+if (legacyHandoff.test(patchedSource)) {
+  const nativeSource = patchedSource
+    .replace(/^private final class ReedZoom(?:Return)?Anchor: UIView \{(?:\}|\n[\s\S]*?^\})\n\n/m, '')
+    .replace(/^  private var (?:returnTransitionStarted = false|cardPreview: UIImage\?)\n/m, '')
+    .replace(/^        options\.alignmentRectProvider = \{ context in\n          self\.zoomAlignmentRect\(in: context\.zoomedViewController\)\n        \}/m, alignmentProvider)
+    .replace(/^  private func prepareCardSlot\([\s\S]*?(?=^  private func calculateAdjustedRect\()/m, '')
+    .replace('options.interactiveDismissShouldBegin = { [weak self, weak controller] context in',
+      'options.interactiveDismissShouldBegin = { context in')
+    .replace(/^            if context\.willBegin, let controller \{\n              self\?\.prepareCardSlot\(in: controller\)\n            \}\n/m, '')
+    .replace(/^        controller\.preferredTransition = \.zoom\(options: options\) \{ .* in$/m,
+      '        controller.preferredTransition = .zoom(options: options) { _ in')
+    .replace(/^          (?:let zoomed = context\.zoomedViewController|let anchor: ReedZoomAnchor|\/\/ Give UIKit the card geometry)[\s\S]*?^        \}\n        return$/m,
+      '          return view\n        }\n        return')
+  if (legacyHandoff.test(nativeSource)) throw new Error(`Review the previous Reed zoom patch for ${transition}.`)
+  writeFileSync(transition, nativeSource)
+}

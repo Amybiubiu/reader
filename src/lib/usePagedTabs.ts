@@ -1,6 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Animated, Platform, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollView, type ScrollViewProps } from 'react-native'
-import type { ProfileTab } from './useProfileActivity'
 
 type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>
 type Motion = { phase: 'dragging' } | { phase: 'released'; target?: number } | { phase: 'selecting'; target: number }
@@ -11,15 +10,15 @@ function pageAt(offset: number, width: number, lastPage: number) {
   return Math.max(0, Math.min(lastPage, Math.round(offset / width)))
 }
 
-export function useProfileTabTransition({
+export function usePagedTabs<Tab>({
   tabs, tab, width, enabled, reduced, activate, onDragStart,
 }: {
-  tabs: readonly ProfileTab[]
-  tab: ProfileTab
+  tabs: readonly Tab[]
+  tab: Tab
   width: number
   enabled: boolean
   reduced: boolean
-  activate: (tab: ProfileTab) => void
+  activate: (tab: Tab) => void
   onDragStart?: (event: ScrollEvent) => void
 }) {
   const index = tabs.indexOf(tab)
@@ -44,12 +43,12 @@ export function useProfileTabTransition({
   const commit = useCallback((page: number) => {
     if (selected.current === page) return
     const next = settings.current.tabs[page]
-    if (!next) return
+    if (next === undefined) return
     selected.current = page
     settings.current.activate(next)
   }, [])
 
-  const select = useCallback((next: ProfileTab) => {
+  const select = useCallback((next: Tab) => {
     const page = settings.current.tabs.indexOf(next)
     const distance = Math.abs(page - selected.current)
     if (page < 0 || distance === 0) return

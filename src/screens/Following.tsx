@@ -8,12 +8,13 @@ import { useSession } from '../lib/state'
 import { FollowInterest, useFollowInterest } from './FollowInterest'
 
 export function Following({
-  visible, scrollToTop, contentTopInset = 0, onScrollHostChange,
+  visible, scrollToTop, contentTopInset = 0, onScrollHostChange, animateEntrance,
 }: {
   visible: boolean
   scrollToTop: number
   contentTopInset?: number
   onScrollHostChange?: (tag: number | null) => void
+  animateEntrance?: boolean
 }) {
   const { t } = useI18n()
   const tabBarInset = useReaderTabBarInset()
@@ -21,7 +22,7 @@ export function Following({
   const interest = useFollowInterest(user?.userId)
   if (!ready || interest.done === undefined) return null
   if (user && interest.done) return <Feed key={user.userId} kind="latest" visible={visible} scrollToTop={scrollToTop}
-    contentTopInset={contentTopInset} onScrollHostChange={onScrollHostChange}
+    contentTopInset={contentTopInset} onScrollHostChange={onScrollHostChange} animateEntrance={animateEntrance}
     emptyAction={() => router.push('/add-subscription')} />
 
   return <View style={{ flex: 1, paddingTop: contentTopInset, paddingBottom: tabBarInset }}>

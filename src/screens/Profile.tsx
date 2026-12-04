@@ -27,7 +27,7 @@ import { ProfileCommunity } from './ProfileCommunity'
 import { ProfileAtmosphere, ProfileCover, useProfilePalette } from './ProfileCover'
 import { ProfileRating } from './ProfileRating'
 import { useProfileScrollOffsets } from './useProfileScrollOffsets'
-import { useProfileTabTransition } from './useProfileTabTransition'
+import { usePagedTabs } from '../lib/usePagedTabs'
 import { guestProfileTabs, personalProfileTabs, profileTabs, useProfileActivityStore, vocabularyTab,
   type ProfileTab as Tab, type ProfileComment } from './useProfileActivity'
 import { useI18n } from '../lib/i18n'
@@ -189,7 +189,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   }), [bookmarkMode, folderRows, folders.error, folders.loading, folders.reload, selectBookmarkMode])
 
   const onPagerDrag = useCallback(() => alignNeighbors(), [alignNeighbors])
-  const { underline, pagerRef, pagerProps, settledPage, select: selectTab } = useProfileTabTransition({
+  const { underline, pagerRef, pagerProps, settledPage, select: selectTab } = usePagedTabs({
     tabs, tab, width, enabled: focused && showTabs && tabsTop != null, reduced,
     activate: activateTab, onDragStart: onPagerDrag,
   })
