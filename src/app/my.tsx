@@ -5,5 +5,5 @@ import { Profile } from '../screens/Profile'
 export default function My() {
   const { tab } = useLocalSearchParams<{ tab?: string }>()
   const { user } = useSession()
-  return <Profile key={user?.userId ?? 'guest'} mine initialTab={tab} />
+  return <Profile key={JSON.stringify([user?.userId, tab])} mine initialTab={tab} />
 }

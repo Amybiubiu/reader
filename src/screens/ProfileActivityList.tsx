@@ -1,14 +1,17 @@
 import { memo, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { Animated, RefreshControl, StyleSheet, View, findNodeHandle, type FlatList, type ListRenderItem, type ScrollViewProps } from 'react-native'
+import type { VocabularyWord } from '../learning/reading-types'
 import type { Article } from '../lib/api'
 import { usePalette } from '../lib/state'
 import { AccountArticleSkeleton, AccountEmpty, AccountListFooter, AccountLoading, AccountRetry } from './AccountListStates'
 import { ProfileBookmarkToolbar, type BookmarkMode, type ProfileBookmarkFolder } from './ProfileBookmarks'
+import { ProfileVocabularyEmpty, ProfileVocabularyRow, useProfileVocabulary } from './ProfileVocabulary'
 import { profileItemKey, useProfileActivityPage, type ProfileActivityStore, type ProfileItem, type ProfileTab } from './useProfileActivity'
 import { useI18n } from '../lib/i18n'
 
 type FolderRow = { folder: ProfileBookmarkFolder }
-export type ProfileListItem = ProfileItem | FolderRow
+export type ProfileActivityItem = ProfileItem | FolderRow
+export type ProfileListItem = ProfileActivityItem | { vocabulary: VocabularyWord }
 
 type Props = {
   tab: ProfileTab
@@ -43,12 +46,13 @@ type Props = {
   refreshing?: boolean
   onRefresh?: () => void
   refreshTint?: string
-  renderItem: ListRenderItem<ProfileListItem>
+  renderItem: ListRenderItem<ProfileActivityItem>
 }
 
 const emptyRows: ProfileListItem[] = []
 
 function keyForRow(item: ProfileListItem) {
+  if ('vocabulary' in item) return 'word-' + item.vocabulary.word
   return 'folder' in item ? 'folder-' + item.folder.id : profileItemKey(item)
 }
 
@@ -59,14 +63,23 @@ export const ProfileActivityList = memo(function ProfileActivityList({
 }: Props) {
   const { t } = useI18n()
   const { green } = usePalette()
-  const activity = useProfileActivityPage(store, tab, prepare && !disabled)
+  const vocabularyTab = tab.id === 'vocabulary'
+  const activity = useProfileActivityPage(store, tab, prepare && !disabled && !vocabularyTab)
+  const vocabulary = useProfileVocabulary(vocabularyTab && active && !disabled)
+  const wordRows = useMemo(() => vocabulary.words.map((entry) => ({ vocabulary: entry })), [vocabulary.words])
   const savedTab = tab.id === 'saved' ? saved : undefined
   const showingFolders = savedTab?.mode === 'folders'
   const articleRows = activity.rows ?? (tab.id === 'posts' ? fallbackPosts : undefined) ?? emptyRows
-  const rows = disabled ? emptyRows : showingFolders ? savedTab.rows : articleRows
-  const loading = showingFolders ? savedTab.loading : activity.loading
-  const error = showingFolders ? savedTab.error : activity.error
-  const retry = showingFolders ? savedTab.retry : activity.retry
+  const rows = disabled ? emptyRows : vocabularyTab ? wordRows : showingFolders ? savedTab.rows : articleRows
+  const source = vocabularyTab ? vocabulary : showingFolders ? savedTab : activity
+  const { loading, error, retry } = source
+  const removeWord = vocabulary.remove
+  const renderRow = useCallback<ListRenderItem<ProfileListItem>>((info) => {
+    const { item } = info
+    return 'vocabulary' in item
+      ? <ProfileVocabularyRow entry={item.vocabulary} remove={removeWord} />
+      : renderItem({ ...info, item })
+  }, [removeWord, renderItem])
 
   // Native contentOffset initializes a scene on mount. Later restores use its ref so that
   // rendering newly loaded rows cannot reset an already scrolled scene.
@@ -87,18 +100,20 @@ export const ProfileActivityList = memo(function ProfileActivityList({
     if (disabled || placeholder !== undefined) return placeholder == null ? null : <>{placeholder}</>
     if (loading) return site ? <AccountArticleSkeleton /> : <AccountLoading />
     if (error) return <AccountRetry compact title={t('加载失败', 'Couldn’t load content')} retry={retry} />
+    if (vocabularyTab) return <ProfileVocabularyEmpty />
     return <AccountEmpty variant={showingFolders ? 'plain' : 'articles'}>{emptyLabel}</AccountEmpty>
-  }, [disabled, emptyLabel, error, loading, placeholder, retry, showingFolders, site, t])
-  const listFooter = !disabled && count > 0 && (!showingFolders || !!error)
-    ? <AccountListFooter loading={!showingFolders && activity.loading && !activity.refreshing}
-      hasMore={showingFolders || activity.hasMore} onRetry={error ? retry : undefined} />
+  }, [disabled, emptyLabel, error, loading, placeholder, retry, showingFolders, site, t, vocabularyTab])
+  const paging = !vocabularyTab && !showingFolders
+  const listFooter = !disabled && count > 0 && (paging || !!error)
+    ? <AccountListFooter loading={paging && activity.loading && !activity.refreshing}
+      hasMore={!paging || activity.hasMore} onRetry={error ? retry : undefined} />
     : undefined
   const refreshControl = useMemo(() => onRefresh && <RefreshControl refreshing={active && refreshing}
     enabled={active} onRefresh={active ? onRefresh : undefined} tintColor={refreshTint ?? green} colors={[green]} />,
   [active, green, onRefresh, refreshTint, refreshing])
   const load = activity.load
   const loadMore = useCallback(() => { void load() }, [load])
-  const canLoadMore = active && !disabled && !showingFolders && count > 0 && activity.hasMore && !loading && !error
+  const canLoadMore = active && !disabled && paging && count > 0 && activity.hasMore && !loading && !error
   const attachList = useCallback((list: FlatList<ProfileListItem> | null) => {
     listRef?.(list)
     if (onScrollHostChange) onScrollHostChange(findNodeHandle(list?.getNativeScrollRef() ?? null))
@@ -108,7 +123,7 @@ export const ProfileActivityList = memo(function ProfileActivityList({
     ref={attachList}
     style={styles.list}
     data={rows}
-    renderItem={renderItem}
+    renderItem={renderRow}
     keyExtractor={keyForRow}
     ListHeaderComponent={listHeader}
     ListEmptyComponent={listEmpty}
