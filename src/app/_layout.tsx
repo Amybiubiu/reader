@@ -1,0 +1,83 @@
+import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native'
+import { SplashScreen, Stack } from 'expo-router'
+import { StatusBar } from 'expo-status-bar'
+import { useEffect, useLayoutEffect } from 'react'
+import { Appearance, Platform } from 'react-native'
+import { ArticleZoomProvider } from '../components/ArticleDetailLink'
+import { stackBackButton } from '../components/BackButton'
+import { settingsBackground } from '../components/SettingsForm'
+import { isOfflineReadingSupported, openReadingStore } from '../learning/store'
+import { AppLocaleProvider, useI18n } from '../lib/i18n'
+import { appearancePalette, ReadingPreferencesProvider, useReadingPreferences } from '../lib/reading-preferences'
+import { PaletteProvider, SessionProvider, useSystemPalette } from '../lib/state'
+import { NativeGlassProvider } from '../lib/useNativeGlass'
+
+export const unstable_settings = { initialRouteName: '(tabs)' }
+
+void SplashScreen.preventAutoHideAsync().catch(() => {})
+
+export default function Root() {
+  useEffect(() => {
+    if (isOfflineReadingSupported) void openReadingStore().catch(() => {})
+  }, [])
+  return <AppLocaleProvider><ReadingPreferencesProvider><AppNavigation /></ReadingPreferencesProvider></AppLocaleProvider>
+}
+
+function AppNavigation() {
+  const { ready, locale, t } = useI18n()
+  const { ready: readingReady, preferences: { appearance } } = useReadingPreferences()
+  const p = appearancePalette(appearance, useSystemPalette())
+  useLayoutEffect(() => {
+    if (readingReady && Platform.OS !== 'web') Appearance.setColorScheme(appearance === 'paper' ? 'light' : 'unspecified')
+  }, [appearance, readingReady])
+  useEffect(() => {
+    if (ready && readingReady) SplashScreen.hide()
+  }, [ready, readingReady])
+  useEffect(() => {
+    if (Platform.OS === 'web' && typeof document !== 'undefined') document.documentElement.lang = locale
+  }, [locale])
+  if (!ready || !readingReady) return null
+  const theme = p.dark ? DarkTheme : DefaultTheme
+  const settingsSurface = { backgroundColor: settingsBackground(p) }
+  const settingsChrome = {
+    headerStyle: settingsSurface,
+    contentStyle: settingsSurface,
+    ...(Platform.OS === 'ios' && { headerLeft: undefined, headerLeftBackgroundVisible: true, headerBackButtonDisplayMode: 'minimal' as const }),
+  }
+  return <PaletteProvider palette={p}><ThemeProvider value={{ ...theme, colors: {
+    ...theme.colors, background: p.background, card: p.background,
+    text: p.foreground, border: p.border, primary: p.green, notification: p.danger,
+  } }}>
+    <SessionProvider><NativeGlassProvider><ArticleZoomProvider>
+      <StatusBar style={p.dark ? 'light' : 'dark'} />
+      <Stack screenOptions={{
+        headerShadowVisible: false,
+        headerBackTitle: t('返回', 'Back'),
+        headerLeft: stackBackButton,
+        headerLeftBackgroundVisible: false,
+        headerTintColor: p.foreground,
+        headerStyle: { backgroundColor: p.background },
+        contentStyle: { backgroundColor: p.background },
+      }}>
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="my" options={{ headerShown: false, fullScreenGestureEnabled: false }} />
+        <Stack.Screen name="post/[id]" options={{ headerShown: false, fullScreenGestureEnabled: false }} />
+        <Stack.Screen name="reading/index" options={{ title: t('离线阅读', 'Offline reading') }} />
+        <Stack.Screen name="reading/[id]" options={{ title: t('阅读', 'Reader') }} />
+        <Stack.Screen name="reader-appearance" options={{
+          headerShown: false,
+          presentation: Platform.OS === 'web' ? 'modal' : 'formSheet',
+          sheetAllowedDetents: [0.41, 0.88],
+          sheetGrabberVisible: true,
+          contentStyle: { backgroundColor: Platform.OS === 'ios' ? 'transparent' : p.background },
+        }} />
+        <Stack.Screen name="user/[id]" options={{ headerShown: false, fullScreenGestureEnabled: false }} />
+        <Stack.Screen name="subscription/[id]" options={{ headerShown: false }} />
+        <Stack.Screen name="record" options={{ headerShown: false, presentation: 'fullScreenModal' }} />
+        <Stack.Screen name="login" options={{ headerShown: false }} />
+        <Stack.Screen name="settings" options={{ ...settingsChrome, title: t('设置', 'Settings') }} />
+        <Stack.Screen name="font-size-setting" options={{ ...settingsChrome, title: t('阅读外观与排版', 'Reading & Appearance') }} />
+      </Stack>
+    </ArticleZoomProvider></NativeGlassProvider></SessionProvider>
+  </ThemeProvider></PaletteProvider>
+}

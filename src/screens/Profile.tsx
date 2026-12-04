@@ -1,0 +1,831 @@
+import { Image } from 'expo-image'
+import { router, useFocusEffect } from 'expo-router'
+import { StatusBar } from 'expo-status-bar'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, Animated, Platform, Pressable, Share, StyleSheet, View, useWindowDimensions,
+  type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { AnchoredMenu, useReduceMotion, type MenuAction } from '../components/AnchoredMenu'
+import { ArticleCard } from '../components/ArticleCard'
+import { ArticleDetailLink } from '../components/ArticleDetailLink'
+import { commentDate } from '../components/ArticleDiscussion'
+import { BackButton, backButtonInset, backButtonSize } from '../components/BackButton'
+import { GlassPressable, hasProfileEdgeTail, hasSoftScrollEdgeStyle, SystemHomeChannelLabel, SystemHomeScrollEdge } from '../components/GlassControl'
+import { LoginInline } from '../components/LoginInline'
+import { NativeMenuButton, SystemGlassAction, hasNativeMenu } from '../components/NativeMenuButton'
+import { PullRefreshIndicator, usePullToRefresh } from '../components/PullToRefresh'
+import { Avatar, Icon, MenuGlyph, Page, Text, openUrl } from '../components/ui'
+import { isOfflineReadingSupported } from '../learning/store'
+import { ApiError, api, assertSuccess, message, origin, type Article, type User } from '../lib/api'
+import { useProfileResource, type ProfileDetails } from '../lib/profile-resource'
+import { useResource } from '../lib/resource'
+import { PaletteProvider, useAllowTextScaling, usePalette, useSession } from '../lib/state'
+import { AccountLoading, AccountRetry } from './AccountListStates'
+import { ProfileActivityList, type ProfileActivityItem } from './ProfileActivityList'
+import { ProfileBookmarkFolderRow, type BookmarkMode, type ProfileBookmarkFolder } from './ProfileBookmarks'
+import { ProfileCommunity } from './ProfileCommunity'
+import { ProfileAtmosphere, ProfileCover, useProfilePalette } from './ProfileCover'
+import { ProfileRating } from './ProfileRating'
+import { useProfileScrollOffsets } from './useProfileScrollOffsets'
+import { useProfileTabTransition } from './useProfileTabTransition'
+import { guestProfileTabs, personalProfileTabs, profileTabs, useProfileActivityStore, vocabularyTab,
+  type ProfileTab as Tab, type ProfileComment } from './useProfileActivity'
+import { useI18n } from '../lib/i18n'
+import { useNativeGlass } from '../lib/useNativeGlass'
+
+type Account = ProfileDetails & {
+  urlKey?: string
+  descriptionZh?: string
+  rss?: string[]
+  avgRating?: number
+  initialRating?: number
+  myRating?: number
+  canRate?: boolean
+  ratingCount?: number
+  ratingVisible?: boolean
+  submitList?: Article[]
+  labels?: (string | { label?: string; name?: string; emoji?: string })[]
+}
+const profileRefreshInterval = 15000
+const profileSoftEdgeTail = 14
+type HeaderPosition = 'scrolling' | 'pinned' | 'under'
+
+export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: boolean; initialTab?: string }) {
+  const { locale, t, formatNumber } = useI18n()
+  const allowTextScaling = useAllowTextScaling()
+  const basePalette = usePalette()
+  const { top, bottom, left, right } = useSafeAreaInsets()
+  const { width } = useWindowDimensions()
+  const { user, ready, requireUser, signOut } = useSession()
+  const routeId = Number(id)
+  const userId = mine ? user?.userId : Number.isSafeInteger(routeId) && routeId > 0 ? routeId : undefined
+  const own = !!userId && userId === user?.userId
+  const profile = useProfileResource<Account>(userId, own)
+  const value = profile.value?.userId ? profile.value : undefined
+  const site = value?.userType === 'SITE'
+  const guest = mine && !user
+  const hasVocabulary = isOfflineReadingSupported && (mine || own) && !site
+  const tabs: readonly Tab[] = hasVocabulary ? (guest ? guestProfileTabs : personalProfileTabs) : profileTabs
+  const defaultTab = hasVocabulary ? vocabularyTab : profileTabs[1]
+  const [selectedTab, setTab] = useState<Tab>(() => tabs.find((item) => item.query === initialTab || item.id === initialTab) ?? defaultTab)
+  const tab = tabs.includes(selectedTab) ? selectedTab : defaultTab
+  const [bookmarkMode, setBookmarkMode] = useState<BookmarkMode>('articles')
+  const [savedVisited, setSavedVisited] = useState(tab.id === 'saved')
+  const [busy, setBusy] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [communityOpen, setCommunityOpen] = useState(false)
+  const [ratingOpen, setRatingOpen] = useState(false)
+  const [notice, setNotice] = useState<string>()
+  const [compactSiteHeader, setCompactSiteHeader] = useState(false)
+  const siteHeaderCollapsed = useRef(false)
+  const [viewportHeight, setViewportHeight] = useState(0)
+  const [tabsTop, setTabsTop] = useState<number>()
+  const [tabsHeight, setTabsHeight] = useState(40)
+  const [headerPosition, setHeaderPosition] = useState<HeaderPosition>('scrolling')
+  const lastHeaderPosition = useRef<HeaderPosition>('scrolling')
+  const stickyTabs = headerPosition !== 'scrolling'
+  const [coverVisible, setCoverVisible] = useState(true)
+  const coverIsVisible = useRef(true)
+  const [coverScroll] = useState(() => new Animated.Value(0))
+  const glass = useNativeGlass()
+  const ProfileEdge = glass ? SystemHomeScrollEdge : null
+  const [siteScrollHost, setSiteScrollHost] = useState<number | null>(null)
+  const [scrollHosts, setScrollHosts] = useState<Partial<Record<Tab['id'], number | null>>>({})
+  const reportScrollHosts = useMemo(() => tabs.map(({ id }) => (tag: number | null) => {
+    setScrollHosts((previous) => previous[id] === tag ? previous : { ...previous, [id]: tag })
+  }), [tabs])
+  const handleScroll = useRef<(event: NativeSyntheticEvent<NativeScrollEvent>) => void>(() => {})
+  const onScroll = useMemo(() => Animated.event([{ nativeEvent: { contentOffset: { y: coverScroll } } }], {
+    useNativeDriver: Platform.OS !== 'web',
+    listener: (event: NativeSyntheticEvent<NativeScrollEvent>) => handleScroll.current(event),
+  }), [coverScroll])
+  const coverHeight = top + 100
+  const coverStretch = useMemo(() => ({
+    lift: coverScroll.interpolate({ inputRange: [-coverHeight, 0], outputRange: [-coverHeight / 2, 0], extrapolateRight: 'clamp' }),
+    scale: coverScroll.interpolate({ inputRange: [-coverHeight, 0], outputRange: [2, 1], extrapolateRight: 'clamp' }),
+  }), [coverScroll, coverHeight])
+  const [refreshing, setRefreshing] = useState(false)
+  const refreshLock = useRef(false)
+  const reduced = useReduceMotion()
+  const [loaderFor, setLoaderFor] = useState<number>()
+  useEffect(() => {
+    if (value || !profile.loading || !userId) return
+    const delay = setTimeout(() => setLoaderFor(userId), 1300)
+    return () => clearTimeout(delay)
+  }, [profile.loading, userId, value])
+  const blocked = useResource<boolean>(user && userId && !own ? '/hasBlockedUser?blockedUserId=' + userId : null)
+  const isBlocked = blocked.value === true
+  const SiteEdge = site && !isBlocked ? ProfileEdge : null
+  const SiteEdgeLabel = SiteEdge ? SystemHomeChannelLabel : null
+  const artwork = !isBlocked ? value : undefined
+  const p = useProfilePalette(basePalette, {
+    cover: artwork?.bgImage,
+    avatar: artwork?.avatar,
+    localCover: profile.localCover,
+    localAvatar: profile.localAvatar,
+  })
+  const blockResolved = !user || own || blocked.value === false
+  const direction = site ? 'followers' : 'followings'
+  const relations = useResource<{ users?: User[]; total?: number }>(value && !own && !isBlocked
+    ? '/profile/relations?userId=' + userId + '&direction=' + direction + '&pageNo=1&pageSize=11'
+    : null)
+  const relationUsers = relations.value?.users?.slice(0, 11) ?? []
+  const moreRelations = (relations.value?.total ?? 0) - relationUsers.length
+  const communityRating = (value?.ratingCount ?? 0) > 3 && Number.isFinite(value?.avgRating)
+  const rating = value?.ratingVisible ? (communityRating ? value.avgRating : value.initialRating) : undefined
+  const activityStore = useProfileActivityStore(isBlocked ? undefined : userId, user?.userId, own)
+  const folders = useResource<ProfileBookmarkFolder[]>(savedVisited && value && userId && !isBlocked
+    ? (own ? '/bookmarks/names' : '/users/' + userId + '/bookmarks/names') : null)
+  const folderRows = useMemo(() => Array.isArray(folders.value) ? folders.value.map((folder) => ({ folder })) : [], [folders.value])
+  const showTabs = !isBlocked && (hasVocabulary || (!!value && !site))
+  const profileUnavailable = !value && !profile.loading
+  const profileMissing = !profile.error || (profile.error instanceof ApiError && (profile.error.status === 404 || profile.error.status === 410))
+  const compactHeight = top + 48
+  const pinOffset = tabsTop == null ? undefined : Math.max(0, tabsTop - compactHeight + 1)
+  const stickyOpacity = useMemo(() => pinOffset == null ? 0 : coverScroll.interpolate({
+    inputRange: [Math.max(0, pinOffset - 24), pinOffset + 2], outputRange: [0, 1], extrapolate: 'clamp',
+  }), [coverScroll, pinOffset])
+  const expandedHeaderOpacity = useMemo(() => Animated.subtract(1, stickyOpacity), [stickyOpacity])
+  const headerShift = useMemo(() => Animated.multiply(coverScroll, -1), [coverScroll])
+  const tabShift = useMemo(() => !pinOffset || tabsTop == null ? tabsTop ?? 0 : coverScroll.interpolate({
+    inputRange: [0, pinOffset], outputRange: [tabsTop, tabsTop - pinOffset], extrapolateRight: 'clamp',
+  }), [coverScroll, pinOffset, tabsTop])
+  const updateHeaderPosition = useCallback((y: number) => {
+    const position = pinOffset == null || y < pinOffset - 0.5 ? 'scrolling' : y <= pinOffset + 0.5 ? 'pinned' : 'under'
+    if (position !== lastHeaderPosition.current) {
+      lastHeaderPosition.current = position
+      setHeaderPosition(position)
+    }
+    const cover = y < (coverIsVisible.current ? 103 : 97)
+    if (cover !== coverIsVisible.current) {
+      coverIsVisible.current = cover
+      setCoverVisible(cover)
+    }
+  }, [pinOffset])
+  const { activate: activateOffset, alignNeighbors, bindings, changeMode, record, settle } = useProfileScrollOffsets({
+    tabs, tab, bookmarkMode, pinOffset, viewportHeight, coverScroll, onHeaderOffset: updateHeaderPosition,
+  })
+
+  const activateTab = useCallback((next: Tab) => {
+    activateOffset(next)
+    if (next.id === 'saved') setSavedVisited(true)
+    setTab(next)
+  }, [activateOffset])
+
+  const selectBookmarkMode = useCallback((mode: BookmarkMode) => {
+    if (mode === bookmarkMode) return
+    changeMode(mode)
+    setBookmarkMode(mode)
+  }, [bookmarkMode, changeMode])
+  const savedList = useMemo(() => ({
+    mode: bookmarkMode,
+    rows: folderRows,
+    loading: folders.loading,
+    error: folders.error,
+    retry: folders.reload,
+    select: selectBookmarkMode,
+  }), [bookmarkMode, folderRows, folders.error, folders.loading, folders.reload, selectBookmarkMode])
+
+  const onPagerDrag = useCallback(() => alignNeighbors(), [alignNeighbors])
+  const { underline, pagerRef, pagerProps, settledPage, select: selectTab } = useProfileTabTransition({
+    tabs, tab, width, enabled: focused && showTabs && tabsTop != null, reduced,
+    activate: activateTab, onDragStart: onPagerDrag,
+  })
+  const activeScrollHost = focused && showTabs && headerPosition === 'under' && settledPage != null && tabs[settledPage] === tab
+    ? scrollHosts[tab.id] : null
+  const accountId = value?.userId
+  const viewerId = user?.userId
+  const tintedProfile = p.atmosphere !== undefined
+  const renderRow = useCallback(({ item }: { item: ProfileActivityItem }) => 'folder' in item
+    ? <ProfileBookmarkFolderRow folder={item.folder} userId={accountId ?? 0} />
+    : 'comment' in item ? <ProfileCommentRow item={item} ownId={viewerId} />
+      : <ArticleCard article={'article' in item ? item.article : item} profile={!site} tintedProfile={tintedProfile} />,
+  [accountId, site, tintedProfile, viewerId])
+  useEffect(() => {
+    if (!focused || !showTabs || tab.id === 'vocabulary') return
+    const index = tabs.indexOf(tab)
+    const warm = setTimeout(() => {
+      const before = tabs[index - 1]
+      const after = tabs[index + 1]
+      if (before) activityStore.prepare(before)
+      if (after) activityStore.prepare(after)
+    }, 250)
+    return () => clearTimeout(warm)
+  }, [activityStore, focused, showTabs, tab, tabs])
+  const share = () => {
+    void Share.share({ message: origin + '/reed/' + (site ? 'site-user' : 'user') + '/' + userId }).catch((error) => Alert.alert(message(error, locale)))
+  }
+  const visited = useRef(false)
+  const lastProfileRefresh = useRef(Date.now())
+  const lastViewer = useRef(user?.userId)
+  const reload = profile.reload
+  const reloadFolders = folders.reload
+  const refresh = useCallback(async () => {
+    if (refreshLock.current) return
+    refreshLock.current = true
+    lastProfileRefresh.current = Date.now()
+    setRefreshing(true)
+    try {
+      await Promise.allSettled([
+        reload(), activityStore.load(tab, true), ...(tab.id === 'saved' ? [reloadFolders()] : []),
+      ])
+    } finally {
+      refreshLock.current = false
+      setRefreshing(false)
+    }
+  }, [activityStore, reload, reloadFolders, tab])
+  const pullRefresh = usePullToRefresh({
+    enabled: own && showTabs && focused && tab.id !== 'vocabulary',
+    refreshing,
+    onRefresh: refresh,
+    offset: coverScroll,
+    onScroll,
+    onScrollEndDrag: settle,
+  })
+  useFocusEffect(useCallback(() => {
+    const now = Date.now()
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined
+    if (visited.current && (lastViewer.current !== user?.userId || (mine && now - lastProfileRefresh.current >= profileRefreshInterval))) {
+      refreshTimer = setTimeout(() => {
+        lastProfileRefresh.current = Date.now()
+        void reload()
+      }, 180)
+    }
+    visited.current = true
+    lastViewer.current = user?.userId
+    setFocused(true)
+    return () => {
+      clearTimeout(refreshTimer)
+      setFocused(false)
+      setMenuOpen(false)
+      setCommunityOpen(false)
+      setRatingOpen(false)
+      setNotice(undefined)
+    }
+  }, [mine, reload, user?.userId]))
+
+  const visitedFolders = useRef(false)
+  useFocusEffect(useCallback(() => {
+    if (!savedVisited) return
+    if (visitedFolders.current) void reloadFolders()
+    visitedFolders.current = true
+  }, [reloadFolders, savedVisited]))
+
+  useEffect(() => {
+    if (!notice) return
+    const timeout = setTimeout(() => setNotice(undefined), 2000)
+    return () => clearTimeout(timeout)
+  }, [notice])
+
+  async function changeBlock() {
+    if (!value || busy || !requireUser()) return
+    setBusy(true)
+    try {
+      assertSuccess(await api(isBlocked ? '/cancelBlockUser' : '/blockUser',
+        { method: 'POST', body: { followUserId: value.userId } }))
+      blocked.setValue(!isBlocked)
+      if (isBlocked) await profile.reload()
+    } catch (error) { Alert.alert(message(error, locale)) }
+    finally { setBusy(false) }
+  }
+
+  async function changeFollow() {
+    if (!value || busy || !requireUser()) return
+    setBusy(true)
+    try {
+      assertSuccess(await api(value.hasFollow ? '/cancelFollow' : '/follow', { method: 'POST', body: { followUserId: value.userId } }))
+      profile.setValue({ ...value, hasFollow: !value.hasFollow })
+    } catch (error) { Alert.alert(message(error, locale)) }
+    finally { setBusy(false) }
+  }
+  async function reportError() {
+    if (!userId || busy || !requireUser()) return
+    setBusy(true)
+    try {
+      assertSuccess(await api('/report/error', { method: 'POST', body: { userId } }))
+      setNotice(t('已收到您的反馈', 'Feedback received'))
+    } catch (error) { setNotice(message(error, locale)) }
+    finally { setBusy(false) }
+  }
+  const shareAction = { label: t('分享', 'Share'), symbol: 'square.and.arrow.up', icon: require('../../assets/reed/icons/detail-menu-share.png'), run: share }
+  const reportAction = { label: t('举报', 'Report'), symbol: 'flag', icon: require('../../assets/reed/icons/detail-report.png'), run: () => {
+    if (requireUser()) router.push({ pathname: '/report', params: { userId: String(userId) } })
+  } }
+  const blockAction = { label: isBlocked ? t('取消拉黑', 'Unblock') : t('拉黑', 'Block'), symbol: 'hand.raised', destructive: !isBlocked,
+    icon: require('../../assets/reed/icons/profile-menu-block.png'), run: () => {
+    if (isBlocked) { void changeBlock(); return }
+    if (requireUser()) Alert.alert(t('拉黑用户', 'Block user'), undefined, [
+      { text: t('取消', 'Cancel'), style: 'cancel' },
+      { text: t('拉黑', 'Block'), style: 'destructive', onPress: () => void changeBlock() },
+    ])
+  } }
+  const rateAction: MenuAction = { label: t('评分', 'Rate'), symbol: 'star', icon: require('../../assets/reed/icons/profile-menu-rating.png'),
+    run: () => { if (requireUser()) setRatingOpen(true) } }
+  const actions: MenuAction[] = isBlocked && !site ? [blockAction] : own ? [
+    { label: t('设置', 'Settings'), symbol: 'gearshape', icon: require('../../assets/reed/icons/profile-menu-settings.png'), run: () => router.push('/settings') },
+    shareAction,
+    { label: t('加入社群', 'Join the community'), symbol: 'person.2', icon: require('../../assets/reed/icons/profile-menu-community.png'), run: () => setCommunityOpen(true) },
+    { label: t('退出登录', 'Sign out'), symbol: 'rectangle.portrait.and.arrow.right', destructive: true,
+      icon: require('../../assets/reed/icons/profile-menu-logout.png'),
+      run: () => Alert.alert(t('退出登录', 'Sign out'), undefined, [
+        { text: t('取消', 'Cancel'), style: 'cancel' },
+        { text: t('退出', 'Sign out'), style: 'destructive', onPress: () => void signOut().catch((error) => Alert.alert(message(error, locale))) },
+      ]) },
+  ] : site ? [
+    shareAction,
+    reportAction,
+    { label: t('报告错误', 'Report a problem'), symbol: 'exclamationmark.triangle', icon: require('../../assets/reed/icons/profile-report-error.png'), run: () => void reportError() },
+    blockAction,
+    ...(value?.canRate === false ? [] : [rateAction]),
+  ] : [shareAction, blockAction, reportAction, ...(value?.canRate && blockResolved ? [rateAction] : [])]
+
+  const signIn = () => { requireUser() }
+  const guestContent = ready
+    ? <LoginInline subText={t('登录账号，查看个人主页', 'Sign in to view your profile')} onPress={signIn} />
+    : <AccountLoading size={24} style={styles.listFrame} />
+
+  if (guest && !hasVocabulary) {
+    return <Page>
+      <View style={{ paddingTop: top, paddingLeft: left + backButtonInset }}>
+        <BackButton />
+      </View>
+      {guestContent}
+    </Page>
+  }
+
+  const onCover = !!value && !site && !isBlocked && coverVisible
+  const coverControls = onCover && !stickyTabs
+  const glassDark = coverControls ? p.coverStatusBarStyle === 'light' : p.dark
+  const controlsRight = right + 16
+  const compactSideInset = Math.max(left + backButtonInset, controlsRight) + backButtonSize + 10
+  const moreLabel = t('更多', 'More')
+  const menuIcon = <MenuGlyph overPhoto={coverControls} />
+  const siteUrl = value?.urlKey ? (/^https?:\/\//i.test(value.urlKey) ? value.urlKey : 'https://' + value.urlKey) : undefined
+  const siteToolbarColor = compactSiteHeader ? p.background : p.atmosphere?.join ?? p.background
+  const controls = <View pointerEvents="box-none" style={[styles.controls, {
+    paddingTop: top,
+    paddingLeft: left + backButtonInset,
+    paddingRight: controlsRight,
+    backgroundColor: site ? (SiteEdge ? undefined : siteToolbarColor)
+      : !stickyTabs && !onCover && !profile.loading ? p.background : undefined,
+  }]}>
+    <BackButton overPhoto={coverControls} glassDark={glassDark} />
+    {site && compactSiteHeader && <View pointerEvents="none" style={[styles.siteCompactTitle, { top }]}>
+      <View pointerEvents="none" style={styles.siteCompactLabel}>
+        <Text numberOfLines={1} style={[styles.siteCompactText, SiteEdgeLabel && { color: 'transparent' }]}
+          testID="profile-site-compact-title">{value.username}</Text>
+        {SiteEdgeLabel && <SiteEdgeLabel pointerEvents="none" style={StyleSheet.absoluteFillObject}
+          title={value.username} ink={p.foreground} scalesText={allowTextScaling} pointSize={16} />}
+      </View>
+    </View>}
+    {hasVocabulary && !value && <View pointerEvents="none" style={[styles.siteCompactTitle, { top }]}>
+      <Text numberOfLines={1} accessibilityRole="header" style={styles.siteCompactText}>{user?.username || t('我的主页', 'My profile')}</Text>
+    </View>}
+    {guest && ready && tab.id === 'vocabulary' && <Pressable accessibilityRole="button" onPress={signIn}
+      style={({ pressed }) => [styles.profileSignIn, pressed && styles.pressed]}>
+      <Text style={{ color: p.green }}>{t('登录', 'Sign In')}</Text>
+    </Pressable>}
+    {!!value && <NativeMenuButton label={moreLabel} testID="native-profile-menu" actions={actions} style={styles.iconButton} glassDark={glassDark}
+      fallback={<Pressable testID="native-profile-menu" accessibilityRole="button" accessibilityLabel={moreLabel}
+        accessibilityState={{ expanded: menuOpen }} onPress={() => setMenuOpen(true)}
+        style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}>
+        {menuIcon}
+      </Pressable>}>
+      {menuIcon}
+    </NativeMenuButton>}
+  </View>
+
+  const openRelations = () => router.push({ pathname: '/my-following', params: { userId: String(userId), direction } })
+  const relationRow = (relationUsers.length > 0 || !!relations.error) && <View pointerEvents="box-none" style={site ? styles.siteRelations : styles.userRelations}>
+    {!site && <Pressable accessibilityRole="button" onPress={openRelations}
+      style={({ pressed }) => [styles.relationHeading, pressed && styles.pressed]}>
+      <Text style={{ fontSize: 13, color: p.dark ? p.secondary : '#555' }}>{t('TA 的关注', 'Following')}</Text>
+    </Pressable>}
+    {relationUsers.length > 0 ? <View pointerEvents="box-none" style={[styles.relationAvatars, !site && styles.userRelationAvatars]}>
+      {relationUsers.map((item, index) => <Pressable key={item.userId} accessibilityRole="button" accessibilityLabel={item.username}
+        onPress={() => router.push({ pathname: '/user/[id]', params: { id: String(item.userId) } })}
+        style={({ pressed }) => [styles.relationTarget, index > 0 && styles.relationOverlap, pressed && styles.pressed]}>
+        <View style={[styles.relationAvatar, { borderColor: p.background }]}>
+          <Avatar uri={item.avatar} name={item.username} size={30} userId={item.userId} />
+        </View>
+      </Pressable>)}
+      {!site && moreRelations > 0 && <Pressable accessibilityRole="button" accessibilityLabel={t('查看全部', 'See all')} onPress={openRelations}
+        style={({ pressed }) => [styles.relationAvatar, styles.moreRelations, { backgroundColor: p.raised, borderColor: p.background },
+          pressed && styles.pressed]}>
+        <Text style={{ fontSize: 12, color: p.secondary }}>+{locale === 'en' ? formatNumber(moreRelations) : moreRelations}</Text>
+      </Pressable>}
+    </View> : <Pressable accessibilityRole="button" onPress={() => void relations.reload()}
+      style={({ pressed }) => [pressed && styles.pressed]}>
+      <Text style={{ fontSize: 12, color: p.dark ? p.tertiary : '#999' }}>{t('加载失败，点击重试', 'Couldn’t load. Tap to retry.')}</Text>
+    </Pressable>}
+    {site && relationUsers.length > 0 && <Text style={[styles.siteRelationHeading, { color: p.secondary }]}>{t('TA 们也订阅了', 'Other subscribers also follow')}</Text>}
+  </View>
+  const followLabel = own ? t('编辑个人资料', 'Edit profile')
+    : site ? (value?.hasFollow ? t('已订阅', 'Subscribed') : t('订阅', 'Subscribe'))
+      : (value?.hasFollow ? t('已关注', 'Following') : t('关注', 'Follow'))
+  const onFollow = () => own ? router.push('/edit-profile') : void changeFollow()
+  const followAction = value && (site || own || blockResolved) ? (glass && SystemGlassAction
+    ? <View style={styles.follow}>
+      <Text accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+        style={[styles.followText, styles.measureOnly]}>{followLabel}</Text>
+      <SystemGlassAction style={StyleSheet.absoluteFill} title={followLabel} buttonLabel={followLabel}
+        buttonTestID="profile-primary-action" dark={p.dark} disabled={busy} onPress={onFollow} />
+    </View>
+    : <GlassPressable accessibilityRole="button" disabled={busy} accessibilityState={{ disabled: busy, busy }}
+      onPress={onFollow} style={({ pressed }) => [styles.follow, styles.followFallback, {
+        borderColor: p.border, backgroundColor: p.raised,
+      }, pressed && styles.pressed]}>
+      <Text style={styles.followText}>{followLabel}</Text>
+    </GlassPressable>) : null
+  const description = site && locale === 'zh-CN' ? value?.descriptionZh || value?.description : value?.description
+  const header = isBlocked ? <View style={[styles.blocked, { paddingTop: top + 100 }]}>
+    <Image source={require('../../assets/reed/icons/profile-blocked.png')} style={styles.blockedIcon} contentFit="contain" />
+    <Text style={[styles.blockedText, { color: p.dark ? p.tertiary : '#999' }]}>{t('你已经拉黑对方，无法查看TA的内容', 'You’ve blocked this user. Their posts are hidden.')}</Text>
+  </View> : value ? <View pointerEvents={showTabs ? 'box-none' : 'auto'}>
+    {site ? <>
+      <View style={[styles.siteHeader, { paddingTop: top + 54, borderColor: p.border,
+        backgroundColor: p.atmosphere?.join }]}>
+        <ProfileAtmosphere palette={p} style={{ top: top + backButtonSize }} />
+        <View style={styles.siteRow}>
+          <Pressable accessibilityRole={siteUrl ? 'link' : undefined} accessibilityLabel={siteUrl ? value.username : undefined}
+            disabled={!siteUrl} onPress={() => openUrl(siteUrl, locale)}
+            style={({ pressed }) => [styles.siteAvatar, pressed && styles.pressed]}>
+            <Avatar size={48} uri={value.avatar} name={value.username} userId={value.userId} local={profile.localAvatar} />
+          </Pressable>
+          <View style={styles.siteIdentity}>
+            <Text accessibilityRole={siteUrl ? 'link' : undefined}
+              style={[styles.name, siteUrl && { textDecorationLine: 'underline', textDecorationColor: p.dark ? '#ffffffb8' : '#111111b8' }]}
+              onPress={siteUrl ? () => openUrl(siteUrl, locale) : undefined}>{value.username}</Text>
+            {!!(value.rss?.[0] || siteUrl) && <Pressable accessibilityRole="link" onPress={() => openUrl(value.rss?.[0] || siteUrl, locale)}
+              style={({ pressed }) => [styles.siteLink, pressed && styles.pressed]}>
+              {!!value.rss?.[0] && <Text style={{ color: p.green, fontSize: 13, lineHeight: 18 }}>rss:</Text>}
+              <Text numberOfLines={1} style={{ color: p.green, fontSize: 13, lineHeight: 18, flexShrink: 1 }}>
+                {value.rss?.[0] ? value.rss[0].replace(/^https?:\/\//i, '') : value.urlKey}
+              </Text>
+            </Pressable>}
+          </View>
+          {!own && followAction}
+        </View>
+        <View style={styles.siteBottom}>
+          {!!description && <View>
+            <Text numberOfLines={!expanded && description.length > 90 ? 3 : undefined}
+              style={[styles.siteDescription, { color: p.secondary }]}>{description}</Text>
+            {description.length > 90 && <Pressable accessibilityRole="button" accessibilityState={{ expanded }} hitSlop={6}
+              onPress={() => setExpanded(!expanded)} style={({ pressed }) => [styles.siteExpand, pressed && styles.pressed]}>
+              <Text style={{ color: p.secondary, fontSize: 12, fontWeight: '500' }}>{expanded ? t('收起', 'Show less') : t('展开更多', 'Show more')}</Text>
+              <Icon name={expanded ? 'chevron-up' : 'chevron-down'} size={14} color={p.secondary} />
+            </Pressable>}
+          </View>}
+          {typeof rating === 'number' && rating > 0 && <View style={styles.rating}>
+            <View style={styles.ratingValue}>
+              <Text style={styles.ratingScore}>{formatNumber(rating, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</Text>
+              <View style={styles.ratingStars}>
+                {Array.from({ length: 5 }, (_, index) => <Icon key={index} size={14}
+                  name={rating >= index + 1 ? 'star' : rating > index ? 'star-half' : 'star-outline'}
+                  color={rating > index ? '#f5a623' : '#dedbd5'} />)}
+              </View>
+            </View>
+            {communityRating && <Text style={{ color: p.secondary, fontSize: 12, lineHeight: 20 }}>
+              {t(`${value.ratingCount} 人评分`, `${formatNumber(value.ratingCount ?? 0)} ratings`)}
+            </Text>}
+          </View>}
+          {relationRow}
+        </View>
+      </View>
+      <View style={styles.siteArticleSpacing} />
+    </>
+      : <>
+        <Animated.View testID="profile-cover" pointerEvents="none" style={{ transform: [
+          { translateY: coverStretch.lift }, reduced ? { scaleY: coverStretch.scale } : { scale: coverStretch.scale },
+        ] }}>
+          <ProfileCover height={coverHeight} userId={value.userId} name={value.username} avatar={value.avatar} cover={value.bgImage}
+            localAvatar={profile.localAvatar} localCover={profile.localCover} surfaceColor={p.atmosphere?.join ?? p.background} />
+        </Animated.View>
+        <View pointerEvents="box-none" style={styles.profileSummary}>
+          <ProfileAtmosphere palette={p} throughTabs style={{ bottom: -tabsHeight }} />
+          <View pointerEvents="box-none" style={styles.profileRow}>
+            <View pointerEvents="none" style={[styles.profileAvatarFrame, { borderColor: p.atmosphere?.join ?? p.background }]}>
+              <Avatar uri={value.avatar} name={value.username} size={56} userId={value.userId} fallbackFontSize={23} local={profile.localAvatar} />
+            </View>
+            {followAction}
+          </View>
+          <View pointerEvents="none">
+            <Text style={styles.profileName}>{value.username}</Text>
+            {!!value.urlKey && <Text style={{ color: p.secondary, fontSize: 14, lineHeight: 18 }}>@{value.urlKey}</Text>}
+          </View>
+          {!!description && <Pressable accessibilityRole="button" accessibilityHint={t('查看完整简介', 'Read full bio')}
+            style={({ pressed }) => [styles.profileDescription, pressed && styles.pressed]}
+            onPress={() => Alert.alert(t('简介', 'Bio'), description, [{ text: t('确认', 'OK') }])}>
+            <Text style={styles.description}>{description}</Text>
+          </Pressable>}
+          {!!value.labels?.length && <View pointerEvents="box-none" style={styles.tags}>
+            {value.labels.map((label) => {
+              const name = typeof label === 'string' ? label : label.label || label.name
+              if (!name) return null
+              return <Pressable key={name} accessibilityRole="button"
+                onPress={() => router.push({ pathname: '/label', params: { name, userId: String(userId) } })}
+                style={({ pressed }) => [styles.tag, { borderColor: p.dark ? '#ffffff40' : '#00000033' }, pressed && styles.pressed]}>
+                <Text style={[styles.tagSymbol, { color: p.green }]}>#</Text>
+                <Text numberOfLines={1} style={[styles.tagText, { color: p.green }]}>{name}</Text>
+              </Pressable>
+            })}
+          </View>}
+          {!own && relationRow}
+        </View>
+      </>}
+  </View> : !hasVocabulary && profile.loading ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+    <View style={{ height: coverHeight, backgroundColor: p.raised }} />
+    <View style={styles.profileSummary}>
+      <View style={styles.profileRow}>
+        <View style={[styles.profileAvatarFrame, { backgroundColor: p.raised, borderColor: p.background }]} />
+      </View>
+      <View style={[styles.pendingName, { backgroundColor: p.raised }]} />
+      <View style={[styles.pendingDescription, { backgroundColor: p.raised }]} />
+    </View>
+  </View> : <View style={{ height: top + 48 }} />
+  handleScroll.current = (event) => {
+    if (!focused) return
+    if (menuOpen) setMenuOpen(false)
+    const y = Math.max(0, event.nativeEvent.contentOffset.y)
+    if (site) {
+      const compact = y >= 77
+      if (compact !== siteHeaderCollapsed.current) {
+        siteHeaderCollapsed.current = compact
+        setCompactSiteHeader(compact)
+      }
+    } else if (showTabs) {
+      record(y)
+      updateHeaderPosition(y)
+    }
+  }
+  const tabsOrigin = tabsTop == null ? 0 : tabsTop - (stickyTabs ? pinOffset ?? 0 : 0)
+  const softEdgeTail = ProfileEdge && hasProfileEdgeTail ? profileSoftEdgeTail : 0
+  const chromeStyle = [styles.stickyHeader, { height: Math.max(compactHeight, tabsOrigin + tabsHeight + softEdgeTail) }]
+  const chromeBackground = stickyTabs ? p.background : 'transparent'
+  const profileChrome = showTabs && <>
+    {tabsTop != null && <Animated.View pointerEvents="box-none" style={[styles.stickyHeader, {
+      backgroundColor: stickyTabs || p.atmosphere ? undefined : p.background,
+      transform: [{ translateY: tabShift }],
+    }]} onLayout={({ nativeEvent }) => setTabsHeight(nativeEvent.layout.height)}>
+      <ProfileTabs tabs={tabs} width={width} selection={tab} underline={underline} onSelect={selectTab} pinned={stickyTabs}
+        nativeLabels={ProfileEdge != null} edgeTail={softEdgeTail} />
+    </Animated.View>}
+    {value && <Animated.View pointerEvents="none" accessibilityElementsHidden={!stickyTabs}
+      importantForAccessibility={stickyTabs ? 'auto' : 'no-hide-descendants'}
+      style={[styles.stickyHeader, { paddingTop: top, opacity: stickyOpacity }]}>
+      <View style={[styles.compactProfile, { paddingHorizontal: compactSideInset }]}>
+        <View testID="profile-compact-identity" style={styles.compactProfileIdentity}>
+          <Avatar uri={value.avatar} name={value.username} size={28} userId={value.userId} fallbackFontSize={14} local={profile.localAvatar} />
+          <Text numberOfLines={1} style={styles.compactProfileName}>{value.username}</Text>
+        </View>
+      </View>
+    </Animated.View>}
+    {controls}
+  </>
+  let empty: React.ReactNode = null
+  if (!isBlocked) {
+    if (profileUnavailable) empty = <AccountRetry style={{ minHeight: viewportHeight * 0.6 }}
+      title={profileMissing ? t('用户不存在', 'User not found') : t('主页加载失败', 'Couldn’t load the profile')}
+      description={profileMissing ? t('该用户可能已注销，或当前链接有误', 'This account may have been deleted, or the link may be invalid.') : t('网络好像不太稳定，请稍后再试', 'Check your connection and try again.')}
+      retry={userId ? refresh : undefined} />
+    else if (!value) empty = loaderFor === userId
+      ? <AccountLoading size={24} /> : null
+  }
+
+  return <PaletteProvider palette={p}><Page>
+    {focused && onCover && <StatusBar style={p.coverStatusBarStyle} />}
+    <View style={styles.refreshViewport}>
+    <View style={styles.listFrame}>
+    <View style={styles.listFrame} onLayout={({ nativeEvent }) => setViewportHeight(nativeEvent.layout.height)}>
+      {showTabs ? <>
+        <Animated.ScrollView ref={pagerRef} {...pagerProps} testID="profile-pager"
+          style={[styles.listFrame, tabsTop == null && styles.hiddenPager]}>
+          {tabs.map((page, index) => {
+            const selected = page.id === tab.id
+            const remotePage = page.id !== 'vocabulary'
+            const placeholder = !remotePage ? undefined : guest
+              ? <View style={{ minHeight: Math.max(0, viewportHeight - (tabsTop ?? 0) - tabsHeight - bottom) }}>{guestContent}</View>
+              : !value ? empty : undefined
+            return <View key={page.id} collapsable={false} accessibilityElementsHidden={!selected}
+              importantForAccessibility={selected ? 'auto' : 'no-hide-descendants'}
+              style={[styles.pagerPage, { width }]}>
+              <ProfileActivityList tab={page} store={activityStore} active={selected && focused} prepare={selected}
+                {...bindings[index]} onScrollHostChange={ProfileEdge ? reportScrollHosts[index] : undefined}
+                onScroll={selected ? pullRefresh.onScroll : undefined}
+                onScrollBeginDrag={selected && pullRefresh.custom ? pullRefresh.onScrollBeginDrag : undefined}
+                onScrollEndDrag={selected && pullRefresh.custom ? pullRefresh.onScrollEndDrag : undefined}
+                onScrollSettled={selected ? settle : undefined}
+                headerHeight={(tabsTop ?? 0) + tabsHeight}
+                minHeight={pinOffset == null || !viewportHeight ? undefined : viewportHeight + pinOffset}
+                paddingBottom={bottom} fallbackPosts={page.id === 'posts' ? value?.submitList : undefined}
+                saved={page.id === 'saved' ? savedList : undefined} placeholder={placeholder}
+                onRefresh={own && selected && remotePage && Platform.OS !== 'ios' ? refresh : undefined} refreshing={selected && refreshing}
+                refreshTint={onCover ? '#fff' : p.green} renderItem={renderRow} />
+            </View>
+          })}
+        </Animated.ScrollView>
+        <Animated.View pointerEvents={stickyTabs ? 'none' : 'box-none'} accessibilityElementsHidden={stickyTabs}
+          importantForAccessibility={stickyTabs ? 'no-hide-descendants' : 'auto'}
+          style={[styles.stickyHeader, { opacity: expandedHeaderOpacity, transform: [{ translateY: headerShift }] }]}
+          onLayout={({ nativeEvent }) => setTabsTop(nativeEvent.layout.height)}>
+          {header}
+        </Animated.View>
+      </> : <ProfileActivityList tab={tab} store={activityStore} active={focused} prepare={!isBlocked && !!userId}
+        onScroll={onScroll} header={header} paddingBottom={bottom}
+        onScrollHostChange={SiteEdge ? setSiteScrollHost : undefined}
+        fallbackPosts={tab.id === 'posts' ? value?.submitList : undefined} disabled={isBlocked || !value}
+        placeholder={empty} emptyLabel={site && !value?.rss?.length ? t('暂无 RSS 订阅源', 'No RSS feeds yet') : undefined}
+        site={site} onRefresh={own || site ? refresh : undefined} refreshing={refreshing}
+        refreshTint={onCover ? '#fff' : p.green} renderItem={renderRow} />}
+    </View>
+    {profileChrome ? (ProfileEdge
+      ? <ProfileEdge pointerEvents="box-none" style={chromeStyle} fallbackColor={chromeBackground}
+        softStyle={hasSoftScrollEdgeStyle || undefined} automaticStyle={!hasSoftScrollEdgeStyle}
+        scrollHostTag={activeScrollHost ?? null}>{profileChrome}</ProfileEdge>
+      : <View pointerEvents="box-none" style={[chromeStyle, { backgroundColor: chromeBackground }]}>{profileChrome}</View>)
+      : SiteEdge ? <SiteEdge pointerEvents="box-none" style={[styles.stickyHeader, { height: top + backButtonSize }]}
+        fallbackColor={siteToolbarColor} scrollHostTag={siteScrollHost} softStyle={hasSoftScrollEdgeStyle || undefined}
+        automaticStyle={!hasSoftScrollEdgeStyle}>{controls}</SiteEdge> : controls}
+    </View>
+    {onCover && <PullRefreshIndicator pull={pullRefresh} top={top + 6} overCover
+      accessibilityLabel={t('正在刷新个人主页', 'Refreshing profile')} />}
+    </View>
+    {!hasNativeMenu && <AnchoredMenu variant="profile" anchor={menuOpen ? { top: top + backButtonSize, right: controlsRight } : undefined}
+      actions={actions} width={site ? 164 : 136} onClose={() => setMenuOpen(false)} />}
+    {communityOpen && <ProfileCommunity onClose={() => setCommunityOpen(false)} />}
+    {ratingOpen && !!userId && <ProfileRating key={userId} userId={userId} rating={value?.myRating} onClose={() => setRatingOpen(false)}
+      onSave={(myRating) => {
+        if (value) profile.setValue({ ...value, myRating })
+        setRatingOpen(false)
+        setNotice(t('评分成功', 'Rating saved'))
+        void profile.reload()
+      }} />}
+    {!!notice && <View pointerEvents="none" style={styles.noticeWrap}>
+      <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>
+    </View>}
+  </Page></PaletteProvider>
+}
+
+const ProfileTabs = memo(function ProfileTabs({ tabs, selection, underline, onSelect, width, pinned, nativeLabels, edgeTail }: {
+  tabs: readonly Tab[]
+  selection: Tab; underline: Animated.AnimatedInterpolation<number>; onSelect: (item: Tab) => void; width: number
+  pinned: boolean; nativeLabels: boolean; edgeTail: number
+}) {
+  const { t } = useI18n()
+  const p = usePalette()
+  const allowTextScaling = useAllowTextScaling()
+  const ProfileLabel = nativeLabels ? SystemHomeChannelLabel : null
+  const inset = tabs.length > 4 ? 8 : 16
+  const labelSize = tabs.length > 4 ? 13 : 15
+  const tabWidth = Math.max(0, width - inset * 2) / tabs.length
+  const offset = useMemo(() => Animated.multiply(underline, tabWidth), [tabWidth, underline])
+
+  return <View accessibilityRole="tablist" style={[styles.tabs, { paddingHorizontal: inset, borderColor: pinned ? 'transparent' : p.border }]}>
+    {tabs.map((item) => {
+      const selected = item.id === selection.id
+      const title = t(item.zh, item.en)
+      const ink = selected ? p.foreground : p.secondary
+      return <Pressable key={item.id} testID={`profile-tab-${item.id}`} accessibilityRole="tab" accessibilityLabel={title}
+        accessibilityState={{ selected }} onPress={() => onSelect(item)}
+        style={({ pressed }) => [styles.tab, pressed && styles.pressed]}>
+        <View pointerEvents="none" style={styles.tabLabel}>
+          <Text dynamicTypeRamp="headline" maxFontSizeMultiplier={1.4} numberOfLines={1}
+            style={[styles.tabText, { fontSize: labelSize, color: ProfileLabel ? 'transparent' : ink, fontWeight: selected ? '500' : '400' }]}>
+            {title}
+          </Text>
+          {ProfileLabel && <ProfileLabel pointerEvents="none" style={StyleSheet.absoluteFillObject}
+            title={title} ink={ink} scalesText={allowTextScaling} pointSize={labelSize} medium={selected}
+            edgeTail={edgeTail || undefined} />}
+        </View>
+      </Pressable>
+    })}
+    {tabWidth > 0 && <Animated.View pointerEvents="none" style={[styles.underline, {
+      left: inset + tabWidth / 2 - 11, backgroundColor: p.green,
+      transform: [{ translateX: offset }],
+    }]} />}
+  </View>
+})
+
+function ProfileCommentRow({ item, ownId }: { item: ProfileComment; ownId?: number }) {
+  const { locale, t } = useI18n()
+  const p = usePalette()
+  const { comment, replyToArticle, replyToComment } = item
+  const articleId = comment.articleId || replyToArticle?.articleId
+  const openUser = (userId?: number) => {
+    if (userId && userId !== ownId) router.push({ pathname: '/user/[id]', params: { id: String(userId) } })
+  }
+  const row = <Pressable accessibilityRole="button" style={({ pressed }) => [styles.comment,
+    pressed && { backgroundColor: p.dark ? '#ffffff06' : '#11111106' }]}>
+    <View collapsable={false} style={styles.commentRow}>
+      <Pressable accessibilityRole="button" accessibilityLabel={comment.username} onPress={() => openUser(comment.userId)}>
+        <Avatar uri={comment.avatar} name={comment.username} size={28} userId={comment.userId} />
+      </Pressable>
+      <View style={styles.commentMain}>
+        <View style={styles.commentAuthor}>
+          <Text numberOfLines={1} style={styles.commentName} onPress={() => openUser(comment.userId)}>{comment.username}</Text>
+          <Text style={{ fontSize: 13, color: p.secondary }}> · {commentDate(comment.gmtCreate, locale)}</Text>
+        </View>
+        <Text numberOfLines={6} style={styles.commentBody}>{comment.content}</Text>
+        {replyToComment ? <View style={styles.quote}>
+          <View style={[styles.quoteRule, { backgroundColor: p.dark ? '#ffffff29' : '#11111129' }]} />
+          <Text numberOfLines={3} style={{ color: p.secondary, fontSize: 14, lineHeight: 20, flex: 1 }}
+            onPress={() => openUser(replyToComment.userId)}>
+            {replyToComment.username ? '@' + replyToComment.username + ': ' : ''}{replyToComment.content}
+          </Text>
+        </View> : replyToArticle ? <View style={[styles.commentArticle, { borderColor: p.border }]}>
+          <Pressable onPress={() => openUser(replyToArticle.userId)} style={styles.commentAuthor}>
+            <Avatar uri={replyToArticle.userAvatar} name={replyToArticle.username} size={24} userId={replyToArticle.userId} />
+            <Text numberOfLines={1} style={styles.commentName}>{replyToArticle.username}</Text>
+            <Text style={{ fontSize: 13, color: p.secondary }}> · {commentDate(replyToArticle.gmtCreate, locale)}</Text>
+          </Pressable>
+          <Text numberOfLines={3} style={styles.commentBody}>{replyToArticle.title?.trim() || t('无标题', 'Untitled')}</Text>
+        </View> : (comment.replyToArticle || comment.replyToComment || comment.replyToSecondComment) && <Text
+          style={{ marginTop: 8, fontSize: 14, color: p.tertiary }}>{comment.replyToArticle ? t('原文章已删除', 'The original article was deleted.') : t('原评论已删除', 'The original comment was deleted.')}</Text>}
+      </View>
+    </View>
+  </Pressable>
+  return articleId ? <ArticleDetailLink articleId={articleId} commentId={comment.commentId}>{row}</ArticleDetailLink> : row
+}
+
+const styles = StyleSheet.create({
+  listFrame: { flex: 1 },
+  refreshViewport: { flex: 1, overflow: 'hidden' },
+  hiddenPager: { opacity: 0 },
+  pagerPage: { flexShrink: 0, alignSelf: 'stretch' },
+  stickyHeader: { position: 'absolute', top: 0, left: 0, right: 0 },
+  compactProfile: { height: 47, alignItems: 'center', justifyContent: 'center' },
+  compactProfileIdentity: { maxWidth: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  compactProfileName: { flexShrink: 1, minWidth: 0, fontSize: 15, lineHeight: 20, fontWeight: '700' },
+  controls: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  iconButton: { width: backButtonSize, height: backButtonSize, alignItems: 'center', justifyContent: 'center' },
+  profileSignIn: { minHeight: 44, minWidth: 44, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
+  noticeWrap: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 32 },
+  notice: { color: '#fff', backgroundColor: '#000c', textAlign: 'center', paddingHorizontal: 15, paddingVertical: 10, borderRadius: 8,
+    fontSize: 14, lineHeight: 20, overflow: 'hidden' },
+  pressed: { opacity: 0.72 },
+  pushed: { opacity: 0.9, transform: [{ scale: 0.96 }] },
+  siteHeader: { paddingHorizontal: 16, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  siteRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  siteAvatar: { width: 48, height: 48, borderRadius: 24 },
+  siteIdentity: { flex: 1, minWidth: 0, gap: 4 },
+  siteLink: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 },
+  siteBottom: { marginTop: 10, gap: 8 },
+  siteDescription: { fontSize: 14, lineHeight: 21 },
+  siteExpand: { flexDirection: 'row', gap: 4, alignItems: 'center', alignSelf: 'flex-start', marginTop: 6 },
+  siteArticleSpacing: { height: 12 },
+  siteCompactTitle: { position: 'absolute', left: 64, right: 64, height: backButtonSize, alignItems: 'center', justifyContent: 'center' },
+  siteCompactLabel: { width: '100%' },
+  siteCompactText: { textAlign: 'center', fontSize: 16, fontWeight: '500' },
+  rating: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: 16, rowGap: 4, minHeight: 24 },
+  ratingValue: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  ratingScore: { fontWeight: '600', fontSize: 16, lineHeight: 24, fontVariant: ['tabular-nums'], letterSpacing: -0.3 },
+  ratingStars: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  profileSummary: { paddingHorizontal: 15 },
+  profileName: { fontSize: 18, lineHeight: 22, fontWeight: '800', marginTop: 16 },
+  profileRow: { minHeight: 60, marginTop: -26, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
+  profileAvatarFrame: { width: 60, height: 60, borderWidth: 2, borderRadius: 30 },
+  pendingName: { width: 116, height: 18, marginTop: 18, borderRadius: 4 },
+  pendingDescription: { width: 76, height: 13, marginTop: 9, marginBottom: 27, borderRadius: 4 },
+  profileDescription: { marginTop: 12 },
+  name: { fontSize: 18, lineHeight: 23.4, fontWeight: '600' },
+  description: { fontSize: 15, lineHeight: 22 },
+  follow: { minWidth: 64, minHeight: 44, paddingHorizontal: 16, paddingVertical: 10, flexShrink: 1,
+    alignItems: 'center', justifyContent: 'center' },
+  followText: { fontSize: 14, lineHeight: 20, fontWeight: '600', textAlign: 'center' },
+  measureOnly: { opacity: 0 },
+  followFallback: { borderRadius: 22, borderWidth: StyleSheet.hairlineWidth },
+  tabs: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth },
+  tab: { flex: 1, minWidth: 0, paddingTop: 12, paddingBottom: 10, alignItems: 'center', justifyContent: 'center' },
+  tabLabel: { width: '100%' },
+  tabText: { textAlign: 'center', lineHeight: 18 },
+  underline: { position: 'absolute', bottom: 0, width: 22, height: 3, borderRadius: 3 },
+  tags: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 12, rowGap: 8, marginTop: 14, paddingVertical: 6 },
+  tag: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%', borderRadius: 18, paddingVertical: 3, paddingHorizontal: 10,
+    borderWidth: StyleSheet.hairlineWidth },
+  tagSymbol: { fontSize: 12, fontWeight: '600' },
+  tagText: { fontSize: 12, fontWeight: '500', flexShrink: 1 },
+  userRelations: { paddingTop: 4, paddingBottom: 12 },
+  siteRelations: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
+  relationHeading: { minHeight: 28, justifyContent: 'center' },
+  siteRelationHeading: { fontSize: 13, lineHeight: 20, flex: 1, minWidth: 0 },
+  relationAvatars: { flexDirection: 'row', alignItems: 'center' },
+  userRelationAvatars: { paddingTop: 4 },
+  relationTarget: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  relationOverlap: { marginLeft: -10 },
+  relationAvatar: { width: 32, height: 32, borderWidth: 1, borderRadius: 16, overflow: 'hidden' },
+  moreRelations: { marginLeft: -4, alignItems: 'center', justifyContent: 'center' },
+  blocked: { alignItems: 'center', gap: 12 },
+  blockedIcon: { width: 38, height: 38, opacity: 0.6 },
+  blockedText: { fontSize: 15, lineHeight: 22.5, textAlign: 'center' },
+  comment: { marginHorizontal: 16, paddingVertical: 12 },
+  commentRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  commentMain: { flex: 1, minWidth: 0 },
+  commentAuthor: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 },
+  commentName: { fontSize: 14, lineHeight: 20, fontWeight: '600', flexShrink: 1 },
+  commentBody: { fontSize: 15, lineHeight: 22.5 },
+  quote: { flexDirection: 'row', gap: 8, marginTop: 8, paddingTop: 2 },
+  quoteRule: { width: 3, minHeight: 18, borderRadius: 2, marginTop: 4 },
+  commentArticle: { marginTop: 8, padding: 12, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth },
+})
