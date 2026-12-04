@@ -20,9 +20,10 @@ type RGB = [number, number, number]
 type Accent = {
   primary: string; secondary: string; base: string; primarySoft: string; secondarySoft: string
   surface: RGB; hero: RGB; coverStatusBarStyle: 'light' | 'dark'
+  blurhash?: string
 }
 type ProfileArtwork = { avatar?: string; cover?: string; localAvatar?: boolean; localCover?: boolean }
-type AtmosphereColors = { join: string; middle: string }
+type AtmosphereColors = { join: string; middle: string; blurhash?: string }
 type GradientStop = { location: number; color: string }
 export type ProfilePalette = Palette & {
   coverStatusBarStyle: 'light' | 'dark'
@@ -132,6 +133,7 @@ function samplePalette(hash: string) {
   const tone = (color: RGB, factor: number) => '#' + color.map((channel, index) => hex(channel * factor + 8 + 2 * index)).join('')
   const soft = (color: RGB, factor: number, alpha: number) => '#' + color.map((channel) => hex(channel * factor)).join('') + hex(255 * alpha)
   return {
+    blurhash: hash,
     primary: tone(primary, 0.72), secondary: tone(secondary, 0.58), base: tone(base, 0.34),
     primarySoft: soft(primary, 0.82, 0.28), secondarySoft: soft(secondary, 0.72, 0.24),
     surface: mix(average(lowerArtwork), dominant, 0.72),
@@ -229,7 +231,10 @@ export function useProfilePalette(base: Palette, { cover, avatar, localCover, lo
     const isReadable = (surface: RGB) => contrast(foregroundLuminance, luminance(surface)) >= 7
     const join = legibleMix(baseSurface, accent.hero, base.dark ? 0.63 : 0.47, isReadable)
     const middle = mix(join, background, 0.44)
-    const luminances = [background, raised, join, middle, mix(join, middle, 0.5), mix(middle, background, 0.5)].map(luminance)
+    // Budget for the artwork showing through the translucent stops, even at its brightest or darkest.
+    const artworkLimit: RGB = base.dark ? [255, 255, 255] : [0, 0, 0]
+    const luminances = [background, raised, join, middle, mix(join, middle, 0.5), mix(middle, background, 0.5),
+      mix(join, artworkLimit, 0.16), mix(middle, artworkLimit, 0.16)].map(luminance)
     const readableInk = (color: string) => toHex(legibleMix(foreground, toRGB(color), 1, (ink) => {
       const value = luminance(ink)
       return luminances.every((background) => contrast(value, background) >= 4.55)
@@ -237,7 +242,7 @@ export function useProfilePalette(base: Palette, { cover, avatar, localCover, lo
     return {
       ...base,
       coverStatusBarStyle,
-      atmosphere: { join: toHex(join), middle: toHex(middle) },
+      atmosphere: { join: toHex(join), middle: toHex(middle), blurhash: accent.blurhash },
       background: toHex(background),
       raised: toHex(raised),
       border: toHex(border),
@@ -289,6 +294,7 @@ export const ProfileAtmosphere = memo(function ProfileAtmosphere({ palette, thro
   palette: ProfilePalette; throughTabs?: boolean; style?: ViewProps['style']
 }) {
   const { atmosphere, background } = palette
+  const blurhash = throughTabs ? atmosphere?.blurhash : undefined
   const stops = useMemo((): GradientStop[] | undefined => {
     if (!atmosphere) return undefined
     const { join, middle } = atmosphere
@@ -296,14 +302,21 @@ export const ProfileAtmosphere = memo(function ProfileAtmosphere({ palette, thro
     const middleColor = toRGB(middle)
     return [
       { location: 0, color: join },
-      { location: 0.12, color: toHex(mix(joinColor, middleColor, 0.08)) },
-      { location: throughTabs ? 0.41 : 0.30, color: toHex(mix(joinColor, middleColor, 0.43)) },
-      { location: throughTabs ? 0.69 : 0.53, color: middle },
-      { location: throughTabs ? 0.92 : 0.83, color: toHex(mix(middleColor, toRGB(background), 0.74)) },
+      { location: 0.12, color: toHex(mix(joinColor, middleColor, 0.08)) + (blurhash ? 'f5' : '') },
+      { location: throughTabs ? 0.41 : 0.30, color: toHex(mix(joinColor, middleColor, 0.43)) + (blurhash ? 'd7' : '') },
+      { location: throughTabs ? 0.76 : 0.53, color: middle + (blurhash ? 'd7' : '') },
+      { location: throughTabs ? 0.93 : 0.83, color: toHex(mix(middleColor, toRGB(background), 0.74)) + (blurhash ? 'ed' : '') },
       { location: 1, color: background },
     ]
-  }, [atmosphere, background, throughTabs])
-  return stops ? <ProfileGradient stops={stops} style={style} /> : null
+  }, [atmosphere, background, blurhash, throughTabs])
+  if (!stops) return null
+  if (!blurhash) return <ProfileGradient stops={stops} style={style} />
+  return <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, style, { backgroundColor: background }]}>
+    {/* The cover's existing color sample also provides the blurred image, with no additional fetch. */}
+    <Image accessible={false} source={{ blurhash, width: 32, height: 24 }}
+      style={StyleSheet.absoluteFill} contentFit="fill" cachePolicy="memory" />
+    <ProfileGradient stops={stops} />
+  </View>
 })
 
 function gradientSource(width: number, height: number, accent: Accent, overlay: boolean) {

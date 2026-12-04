@@ -346,10 +346,11 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
 
   const vocabularyAction = hasVocabulary && ready && !isBlocked && <Pressable testID="profile-vocabulary"
     accessibilityRole="button" onPress={() => router.push('/vocabulary')}
-    style={({ pressed }) => [styles.vocabularyAction, { backgroundColor: p.raised, borderColor: p.border },
-      pressed && styles.pressed]}>
-    <Icon name="book-outline" size={18} color={p.foreground} />
-    <Text style={styles.vocabularyLabel}>{t('生词本', 'Vocabulary')}</Text>
+    style={({ pressed }) => [styles.vocabularyAction, pressed && styles.pressed]}>
+    <View style={[styles.vocabularySurface, { backgroundColor: p.raised, borderColor: p.border }]}>
+      <Icon name="book-outline" size={13} color={p.foreground} />
+      <Text style={styles.vocabularyLabel}>{t('生词本', 'Vocabulary')}</Text>
+    </View>
   </Pressable>
 
   if (guest) {
@@ -512,15 +513,17 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
             localAvatar={profile.localAvatar} localCover={profile.localCover} surfaceColor={p.atmosphere?.join ?? p.background} />
         </Animated.View>
         <View pointerEvents="box-none" style={styles.profileSummary}>
-          <ProfileAtmosphere palette={p} throughTabs style={{ bottom: -tabsHeight }} />
           <View pointerEvents="box-none" style={styles.profileRow}>
             <View pointerEvents="none" style={[styles.profileAvatarFrame, { borderColor: p.atmosphere?.join ?? p.background }]}>
               <Avatar uri={value.avatar} name={value.username} size={56} userId={value.userId} fallbackFontSize={23} local={profile.localAvatar} />
             </View>
             {own ? editAction : followAction}
           </View>
-          <View pointerEvents="none">
-            <Text style={styles.profileName}>{value.username}</Text>
+          <View pointerEvents="box-none">
+            <View pointerEvents="box-none" style={[styles.profileIdentity, !!vocabularyAction && styles.profileIdentityWithAction]}>
+              <Text numberOfLines={vocabularyAction ? 1 : undefined} style={styles.profileName}>{value.username}</Text>
+              {vocabularyAction}
+            </View>
             {!!value.urlKey && <Text style={{ color: p.secondary, fontSize: 14, lineHeight: 18 }}>@{value.urlKey}</Text>}
           </View>
           {!!description && <Pressable accessibilityRole="button" accessibilityHint={t('查看完整简介', 'Read full bio')}
@@ -541,7 +544,6 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
             })}
           </View>}
           {!own && relationRow}
-          {vocabularyAction}
         </View>
       </>}
   </View> : !hasVocabulary && profile.loading ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
@@ -634,9 +636,12 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
         </Animated.ScrollView>
         <Animated.View pointerEvents={stickyTabs ? 'none' : 'box-none'} accessibilityElementsHidden={stickyTabs}
           importantForAccessibility={stickyTabs ? 'no-hide-descendants' : 'auto'}
-          style={[styles.stickyHeader, { opacity: expandedHeaderOpacity, transform: [{ translateY: headerShift }] }]}
-          onLayout={({ nativeEvent }) => setTabsTop(nativeEvent.layout.height)}>
-          {header}
+          style={[styles.stickyHeader, { opacity: expandedHeaderOpacity, transform: [{ translateY: headerShift }],
+            paddingBottom: p.atmosphere ? tabsHeight : 0 }]}>
+          {p.atmosphere && <ProfileAtmosphere palette={p} throughTabs style={{ top: coverHeight }} />}
+          <View pointerEvents="box-none" onLayout={({ nativeEvent }) => setTabsTop(nativeEvent.layout.height)}>
+            {header}
+          </View>
         </Animated.View>
       </> : <ProfileActivityList tab={tab} store={activityStore} active={focused} prepare={!isBlocked && !!userId}
         onScroll={onScroll} header={header} paddingBottom={bottom}
@@ -788,7 +793,9 @@ const styles = StyleSheet.create({
   ratingScore: { fontWeight: '600', fontSize: 16, lineHeight: 24, fontVariant: ['tabular-nums'], letterSpacing: -0.3 },
   ratingStars: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   profileSummary: { paddingHorizontal: 15 },
-  profileName: { fontSize: 18, lineHeight: 22, fontWeight: '800', marginTop: 16 },
+  profileIdentity: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 16 },
+  profileIdentityWithAction: { marginTop: 5 },
+  profileName: { fontSize: 18, lineHeight: 22, fontWeight: '800', flexShrink: 1, minWidth: 0 },
   profileRow: { minHeight: 60, marginTop: -26, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
   profileAvatarFrame: { width: 60, height: 60, borderWidth: 2, borderRadius: 30 },
   pendingName: { width: 116, height: 18, marginTop: 18, borderRadius: 4 },
@@ -798,10 +805,10 @@ const styles = StyleSheet.create({
   editSurface: { minHeight: 30, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 5,
     borderRadius: 16, borderWidth: StyleSheet.hairlineWidth },
   editLabel: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
-  vocabularyAction: { alignSelf: 'flex-start', minHeight: 44, marginTop: 12, marginBottom: 4, flexDirection: 'row',
-    alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 8,
-    borderRadius: 14, borderWidth: 1 },
-  vocabularyLabel: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
+  vocabularyAction: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
+  vocabularySurface: { minHeight: 26, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8,
+    borderRadius: 13, borderCurve: 'continuous', borderWidth: StyleSheet.hairlineWidth },
+  vocabularyLabel: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
   name: { fontSize: 18, lineHeight: 23.4, fontWeight: '600' },
   description: { fontSize: 15, lineHeight: 22 },
   follow: { minWidth: 64, minHeight: 44, paddingHorizontal: 16, paddingVertical: 10, flexShrink: 1,
