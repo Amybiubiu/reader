@@ -34,6 +34,9 @@ export function articleIdForReadingId(readingId: string): number | undefined {
 const glossary = Object.assign(Object.create(null) as Record<string, string>,
   ...articles.map((article) => article.glossary))
 
-export function getPostGlossary(articleId: number): Readonly<Record<string, string>> {
-  return articles[-articleId - 1]?.glossary ?? glossary
+export function chineseDefinitionForWord(articleId: number, word: string): string | undefined {
+  const articleGlossary = articles[-articleId - 1]?.glossary ?? glossary
+  if (Object.hasOwn(articleGlossary, word)) return articleGlossary[word]
+  const { entries } = require('../../assets/reed/vocabulary/english-chinese.json') as { entries: Record<string, string> }
+  return Object.hasOwn(entries, word) ? entries[word] : undefined
 }

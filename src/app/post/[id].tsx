@@ -26,7 +26,7 @@ import { ImmersiveBrowserMenu, OriginalArticleBrowser, type BrowserMenuControls 
 import { ReedGlyph } from '../../components/ReedGlyph'
 import { Avatar, MenuGlyph, Page, Text, back, openUrl } from '../../components/ui'
 import { articles } from '../../learning/articles'
-import { getPostGlossary, normalizeVocabularyWord, postReadingId, type PostFeed, type PostWordHit } from '../../learning/post-reading'
+import { chineseDefinitionForWord, normalizeVocabularyWord, postReadingId, type PostFeed, type PostWordHit } from '../../learning/post-reading'
 import type { VocabularyWord } from '../../learning/reading-types'
 import { usePostDetail } from '../../learning/usePostDetail'
 import { postReadingPosition, readingScrollOffset, resumePostReading, usePostReadingData } from '../../learning/usePostReading'
@@ -888,9 +888,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       const term = normalizeVocabularyWord(hit.word)
       if (!term || term.length > 200) return
       const saved = vocabulary.find((entry) => entry.word === term)
-      const glossary = getPostGlossary(numericId)
       setLookup({
-        ...hit, word: term, collected: !!saved, meaning: saved?.meaning ?? (Object.hasOwn(glossary, term) ? glossary[term] : ''),
+        ...hit, word: term, collected: !!saved, meaning: saved?.meaning || chineseDefinitionForWord(numericId, term) || '',
         operationId: randomUUID(), edition: showingTranslation ? 'translated' : 'original',
       })
       setLookupFailed(false)

@@ -28,10 +28,10 @@ export function ArticleVocabularyDialog({ word, meaning, collected, failed, onCl
         <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessible={false} />
         <View testID="offline-word-dialog" accessibilityViewIsModal style={[styles.dialog, { backgroundColor: p.background }]}>
           <Text accessibilityRole="header" accessibilityLanguage={/^[a-z]/i.test(word) ? 'en' : undefined} style={styles.word}>{word}</Text>
-          {!!meaning && <Text style={styles.definition}>{meaning}</Text>}
-          {collected && <Text style={{ color: p.green }}>{t('已加入生词本', 'Saved to Vocabulary')}</Text>}
+          {!!meaning && <Text testID="offline-word-definition" accessibilityLanguage="zh-CN" style={styles.definition}>{meaning}</Text>}
+          {collected && !meaning && <Text style={{ color: p.secondary }}>{t('暂无中文释义', 'No Chinese definition available')}</Text>}
           {!collected && !meaning && <>
-            <Text style={{ color: p.secondary }}>{t('释义可选填，也可以直接收藏。', 'You can save this word with or without a definition.')}</Text>
+            <Text style={{ color: p.secondary }}>{t('本地词表暂未收录，可填写释义。', 'This word is missing from the offline dictionary. You can add a definition.')}</Text>
             <TextInput testID="offline-word-meaning" accessibilityLabel={inputLabel} placeholder={inputLabel}
               placeholderTextColor={p.secondary} value={definition} onChangeText={setDefinition}
               maxLength={400} multiline style={[styles.definitionInput, { borderColor: p.border, color: p.foreground }]} />
@@ -41,12 +41,12 @@ export function ArticleVocabularyDialog({ word, meaning, collected, failed, onCl
               : t('无法保存生词，请重试', 'Couldn’t save this word. Try again.')}
           </Text>}
           <View style={styles.dialogActions}>
-            <Button label={collected ? t('关闭', 'Close') : t('取消', 'Cancel')} secondary onPress={onClose} />
+            <Button label={t('关闭', 'Close')} secondary onPress={onClose} />
             <Pressable testID={collected ? 'offline-word-remove' : 'offline-word-save'} accessibilityRole="button"
               onPress={collected ? onRemove : () => onSave(definition.trim())}
               style={({ pressed }) => [styles.saveButton, { backgroundColor: collected ? p.raised : p.green }, pressed && styles.muted]}>
               <Text style={[styles.saveLabel, { color: collected ? p.danger : p.background }]}>
-                {collected ? t('移除生词', 'Remove word') : t('收藏生词', 'Save word')}
+                {collected ? t('取消收藏', 'Remove from Vocabulary') : t('收藏', 'Save to Vocabulary')}
               </Text>
             </Pressable>
           </View>

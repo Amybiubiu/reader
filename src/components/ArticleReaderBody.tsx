@@ -86,8 +86,8 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
 }) {
   const { t } = useI18n()
   const viewImage = t('查看图片', 'View image')
-  const lookupTitle = t('收藏生词', 'Save word')
-  const manageTitle = t('管理生词', 'Manage word')
+  const lookupTitle = t('查词', 'Look Up Word')
+  const manageTitle = t('查看释义', 'View Definition')
   const lookupEnabled = !!onLookupWord
   const webview = useRef<WebView>(null)
   const nativeText = !richHtml && canRenderNativeArticleText(readerFontStyle, lookupEnabled || !!wordAnchor) ? text : undefined
