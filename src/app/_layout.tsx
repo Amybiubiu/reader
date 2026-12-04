@@ -67,6 +67,7 @@ function AppNavigation() {
           fullScreenGestureEnabled: true,
           ...(route.params && 'articleFade' in route.params && route.params.articleFade === '1' && {
             animation: 'fade',
+            animationDuration: 120,
             animationTypeForReplace: 'push',
           }),
         })} />

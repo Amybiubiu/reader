@@ -1,5 +1,6 @@
 import type { Article, Detail } from '../lib/api'
 import type { FeedSnapshot, PostFeed } from './post-reading'
+import type { DailyReadingProgress } from './reading-goal'
 
 export type ReadingLocation = {
   offsetY: number
@@ -23,6 +24,7 @@ export type ReadingCheckpoint = {
   location: ReadingLocation
   progress: number
   elapsedMs: number
+  daily?: { day: string; fromWord: number; toWord: number; finished: boolean }
   finished: boolean
   updatedAt: number
 }
@@ -44,6 +46,22 @@ export type VocabularyWord = NewVocabularyWord & {
   collectedAt: number
 }
 
+export type VocabularyTerm = { text: string; start: number; meaning: string }
+export type NewVocabularySentence = {
+  id: string
+  articleId: string
+  text: string
+  character: number
+  offsetY?: number
+  edition: 'original' | 'translated'
+  term?: VocabularyTerm
+}
+export type VocabularySentence = Omit<NewVocabularySentence, 'term'> & {
+  articleTitle: string
+  collectedAt: number
+  terms: VocabularyTerm[]
+}
+
 export type ReadingStore = {
   getFeed(feed: PostFeed, viewerId?: number): FeedSnapshot | null
   saveFeed(feed: PostFeed, viewerId: number | undefined, snapshot: FeedSnapshot): void
@@ -53,7 +71,11 @@ export type ReadingStore = {
   registerPost(article: Article): void
   getProgress(id: string): ReadingProgress | null
   listWords(): VocabularyWord[]
+  listVocabularySentences(): VocabularySentence[]
+  saveVocabularySentences(operationId: string, sentences: readonly NewVocabularySentence[]): void
+  deleteVocabularySentences(operationId: string, ids: readonly string[]): void
   saveWord(operationId: string, word: NewVocabularyWord): void
   deleteWord(operationId: string, normalizedWord: string): void
-  saveCheckpoint(checkpoint: ReadingCheckpoint): ReadingCompletion | undefined
+  getDailyReadingProgress(): DailyReadingProgress
+  saveCheckpoint(checkpoint: ReadingCheckpoint): { daily: DailyReadingProgress; completion?: ReadingCompletion } | undefined
 }

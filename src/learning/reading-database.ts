@@ -1,12 +1,15 @@
 import type { SQLiteDatabase } from 'expo-sqlite'
+import { DomUtils, parseDocument } from 'htmlparser2'
 import type { Article, Detail } from '../lib/api'
 import { offlineTodayDetails, offlineTodayItems } from './offline-seed'
-import { normalizeVocabularyWord, postReadingId, type FeedSnapshot } from './post-reading'
-import type { ReadingCompletion, ReadingProgress, ReadingStore, VocabularyWord } from './reading-types'
-import { learningSchema, offlinePostSchema, readingCheckinSchema } from './schema'
+import { articleIdForReadingId, normalizeVocabularyWord, postReadingId, type FeedSnapshot } from './post-reading'
+import type { ReadingCompletion, ReadingProgress, ReadingStore, VocabularySentence, VocabularyTerm, VocabularyWord } from './reading-types'
+import { dailyArticleGoal, dailyWordGoal, readingDay, type DailyReadingProgress } from './reading-goal'
+import { learningSchema, offlinePostSchema, readingCheckinSchema, readingDailyGoalSchema, vocabularySelectionSchema } from './schema'
+import { vocabularyContexts, vocabularySentenceId, vocabularyTerm } from './vocabulary-context'
 
 const localReader = 'device-reader'
-const schemaVersion = 3
+const schemaVersion = 5
 const seedViewer = 'bundled'
 
 const viewerKey = (viewerId?: number) => viewerId == null ? 'guest' : `user:${viewerId}`
@@ -32,7 +35,7 @@ type WordRow = Omit<VocabularyWord, 'sourceOffsetY' | 'edition'> & {
   sourceOffsetY: number | null
   edition: VocabularyWord['edition'] | null
 }
-type CheckpointEvent = { revision: number; elapsedMs: number; finished?: boolean }
+type CheckpointEvent = { revision: number; elapsedMs: number }
 
 const progressColumns = `
   p.offset_y AS offsetY, p.paragraph, p.fraction, p.layout_key AS layoutKey,
@@ -66,9 +69,50 @@ export async function initializeReadingDatabase(db: ReadingDatabase) {
         await db.runAsync(postCacheSql, seedViewer, article.articleId, JSON.stringify(detail))
       }
     }
-    await db.execAsync(readingCheckinSchema)
+    if ((version?.user_version ?? 0) < 3) await db.execAsync(readingCheckinSchema)
+    if ((version?.user_version ?? 0) < 4) {
+      await db.execAsync(vocabularySelectionSchema)
+      migrateWordNotebook(db)
+    }
+    await db.execAsync(readingDailyGoalSchema)
     await db.execAsync(`PRAGMA user_version = ${schemaVersion}`)
   })
+}
+
+function migrateWordNotebook(db: ReadingDatabase) {
+  const rows = db.getAllSync<{
+    word: string; meaning: string; articleId: string; character: number; offsetY: number | null;
+    edition: VocabularySentence['edition'] | null; collectedAt: number
+  }>(`SELECT word, meaning, article_id AS articleId, character, source_offset_y AS offsetY,
+    source_edition AS edition, collected_at AS collectedAt FROM learning_words WHERE user_id = ?`, localReader)
+  for (const row of rows) {
+    const apiId = articleIdForReadingId(row.articleId)
+    const cached = apiId != null && apiId > 0
+      ? db.getFirstSync<CachedPayload>(`SELECT payload FROM reading_post_cache WHERE article_id = ? AND payload IS NOT NULL
+        ORDER BY viewer = 'bundled' DESC LIMIT 1`, apiId)?.payload : undefined
+    const article: Article | undefined = cached ? (JSON.parse(cached) as Detail).article : undefined
+    const edition = row.edition ?? 'original'
+    const source = edition === 'translated' ? article?.translatedContentZh
+      : article?.htmlContent || article?.content
+    const text = source ? DomUtils.textContent(parseDocument(source)) : ''
+    const at = text.slice(row.character, row.character + row.word.length)
+    const character = normalizeVocabularyWord(at) === row.word ? row.character : text.toLowerCase().indexOf(row.word)
+    const hit = character >= 0
+      ? { word: text.slice(character, character + row.word.length), character, offsetY: row.offsetY ?? 0, context: { text, character: 0 } }
+      : { word: row.word, character: row.character, offsetY: row.offsetY ?? 0 }
+    const [sentence] = vocabularyContexts(hit)
+    const term = vocabularyTerm(hit, sentence)
+    const id = vocabularySentenceId(row.articleId, edition, sentence)
+    const previous = db.getFirstSync<{ terms: string }>('SELECT terms FROM reading_vocabulary_sentences WHERE id = ?', id)
+    const terms: VocabularyTerm[] = previous ? JSON.parse(previous.terms) : []
+    if (term && !terms.some(({ start, text }) => start === term.start && text === term.text)) terms.push({ ...term, meaning: row.meaning })
+    db.runSync(`
+      INSERT INTO reading_vocabulary_sentences (id, user_id, article_id, edition, sentence, character, offset_y, terms, collected_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET terms = excluded.terms,
+        collected_at = MAX(reading_vocabulary_sentences.collected_at, excluded.collected_at)
+    `, id, localReader, row.articleId, edition, sentence.text, sentence.character, row.offsetY, JSON.stringify(terms), row.collectedAt)
+  }
 }
 
 function readingProgress(row: ProgressRow): ReadingProgress {
@@ -76,18 +120,28 @@ function readingProgress(row: ProgressRow): ReadingProgress {
   return { location: { offsetY, paragraph, fraction, layoutKey }, maxProgress, durationMs, finished: finished === 1, updatedAt }
 }
 
-function recordReadingDay(db: ReadingDatabase, timestamp: number): ReadingCompletion {
-  const date = new Date(timestamp)
-  const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
-    .map((part, index) => String(part).padStart(index === 0 ? 4 : 2, '0')).join('-')
-  const added = db.runSync('INSERT INTO reading_checkins (day) VALUES (?) ON CONFLICT(day) DO NOTHING', day)
-  if (!added.changes) return { streak: 0 }
+function dailyReadingProgress(db: ReadingDatabase, day: string): DailyReadingProgress {
+  const totals = db.getFirstSync<{ articles: number; words: number; checkedIn: number }>(`
+    SELECT COALESCE(SUM(finished), 0) AS articles, COALESCE(SUM(words), 0) AS words,
+      EXISTS(SELECT 1 FROM reading_checkins WHERE day = ? AND goal_achieved = 1) AS checkedIn
+    FROM reading_daily_articles WHERE day = ?
+  `, day, day)
+  return { articles: totals?.articles ?? 0, words: totals?.words ?? 0, checkedIn: totals?.checkedIn === 1 }
+}
+
+function recordReadingDay(db: ReadingDatabase, day: string): ReadingCompletion | undefined {
+  const added = db.runSync(`
+    INSERT INTO reading_checkins (day, goal_achieved) VALUES (?, 1)
+    ON CONFLICT(day) DO UPDATE SET goal_achieved = 1 WHERE goal_achieved = 0
+  `, day)
+  if (!added.changes) return undefined
   const days = db.getFirstSync<{ streak: number }>(`
     WITH RECURSIVE consecutive(day, streak) AS (
       SELECT ?, 1
       UNION ALL
       SELECT checkin.day, consecutive.streak + 1
       FROM consecutive JOIN reading_checkins checkin ON checkin.day = date(consecutive.day, '-1 day')
+      WHERE checkin.goal_achieved = 1
     )
     SELECT MAX(streak) AS streak FROM consecutive
   `, day)
@@ -184,6 +238,35 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
         ...entry, sourceOffsetY: sourceOffsetY ?? undefined, edition: edition ?? undefined,
       }))
     },
+    listVocabularySentences() {
+      return db.getAllSync<Omit<VocabularySentence, 'terms' | 'offsetY'> & { terms: string; offsetY: number | null }>(`
+        SELECT v.id, v.article_id AS articleId, a.title AS articleTitle, v.sentence AS text, v.character,
+          v.edition, v.offset_y AS offsetY, v.terms, v.collected_at AS collectedAt
+        FROM reading_vocabulary_sentences v JOIN learning_articles a ON a.id = v.article_id
+        WHERE v.user_id = ? ORDER BY v.collected_at DESC, v.id
+      `, localReader).map(({ terms, offsetY, ...sentence }) => ({
+        ...sentence, terms: JSON.parse(terms) as VocabularyTerm[], offsetY: offsetY ?? undefined,
+      }))
+    },
+    saveVocabularySentences(operationId, sentences) {
+      const now = Date.now()
+      recordWordOperation(operationId, 'vocabulary_sentences_saved', sentences[0]?.articleId ?? null, now, { sentences }, () =>
+        sentences.reduce((changes, { id, articleId, text, character, offsetY, edition, term }) => {
+          const previous = db.getFirstSync<{ terms: string }>('SELECT terms FROM reading_vocabulary_sentences WHERE id = ?', id)
+          const terms: VocabularyTerm[] = previous ? JSON.parse(previous.terms) : []
+          if (term && !terms.some((entry) => entry.start === term.start && entry.text === term.text)) terms.push(term)
+          return changes + db.runSync(`
+            INSERT INTO reading_vocabulary_sentences (id, user_id, article_id, edition, sentence, character, offset_y, terms, collected_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET terms = excluded.terms WHERE terms <> excluded.terms
+          `, id, localReader, articleId, edition, text, character, offsetY ?? null, JSON.stringify(terms), now).changes
+        }, 0))
+    },
+    deleteVocabularySentences(operationId, ids) {
+      recordWordOperation(operationId, 'vocabulary_sentences_deleted', null, Date.now(), { ids }, () =>
+        ids.reduce((changes, id) => changes + db.runSync(
+          'DELETE FROM reading_vocabulary_sentences WHERE user_id = ? AND id = ?', localReader, id).changes, 0))
+    },
     saveWord(operationId, source) {
       const word = normalizeVocabularyWord(source.word)
       const meaning = source.meaning.trim()
@@ -202,19 +285,18 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
       recordWordOperation(operationId, 'word_deleted', null, Date.now(), { word }, () =>
         db.runSync('DELETE FROM learning_words WHERE user_id = ? AND word = ?', localReader, word).changes)
     },
+    getDailyReadingProgress() {
+      return dailyReadingProgress(db, readingDay())
+    },
     saveCheckpoint(checkpoint) {
-      const { articleId, sessionId, revision, location, progress, finished, updatedAt } = checkpoint
+      const { articleId, sessionId, revision, location, progress, finished, updatedAt, daily } = checkpoint
       const { offsetY, paragraph, fraction, layoutKey } = location
       const eventId = `reading:${JSON.stringify([articleId, sessionId])}`
-      let completion: ReadingCompletion | undefined
+      let result: { daily: DailyReadingProgress; completion?: ReadingCompletion } | undefined
       write(() => {
         const event = db.getFirstSync<{ params: string }>('SELECT params FROM learning_events WHERE event_id = ?', eventId)
         const previous: CheckpointEvent | undefined = event ? JSON.parse(event.params) : undefined
         if (previous && revision <= previous.revision) return
-        const newlyFinished = finished && !previous?.finished && db.getFirstSync<{ finished: number }>(
-          'SELECT finished FROM learning_progress WHERE user_id = ? AND article_id = ?', localReader, articleId,
-        )?.finished !== 1
-
         const previousElapsed = previous?.elapsedMs ?? 0
         const elapsedMs = Math.max(previousElapsed, Math.round(checkpoint.elapsedMs))
         const recent = 'excluded.updated_at >= learning_progress.updated_at'
@@ -234,15 +316,32 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
         `, localReader, articleId, offsetY, paragraph, fraction, layoutKey, finished ? 1 : progress,
         elapsedMs - previousElapsed, finished ? 1 : 0, updatedAt)
 
-        if (newlyFinished) completion = recordReadingDay(db, updatedAt)
+        if (daily && (daily.finished || daily.toWord > daily.fromWord)) {
+          const { day, fromWord, toWord, finished: finishedForDay } = daily
+          const saved = db.runSync(`
+            INSERT INTO reading_daily_articles (day, article_id, words, furthest_word, finished)
+            VALUES (?, ?, MAX(0, ? - ?), ?, ?)
+            ON CONFLICT(day, article_id) DO UPDATE SET
+              words = reading_daily_articles.words + MAX(0, excluded.furthest_word - MAX(reading_daily_articles.furthest_word, ?)),
+              furthest_word = MAX(reading_daily_articles.furthest_word, excluded.furthest_word),
+              finished = MAX(reading_daily_articles.finished, excluded.finished)
+            WHERE excluded.furthest_word > reading_daily_articles.furthest_word OR excluded.finished > reading_daily_articles.finished
+          `, day, articleId, toWord, fromWord, toWord, finishedForDay ? 1 : 0, fromWord)
+          if (saved.changes) {
+            const totals = dailyReadingProgress(db, day)
+            const completion = !totals.checkedIn && (totals.articles >= dailyArticleGoal || totals.words >= dailyWordGoal)
+              ? recordReadingDay(db, day) : undefined
+            result = { daily: completion ? { ...totals, checkedIn: true } : totals, completion }
+          }
+        }
         // One row per reading session is both the local event queue and the applied revision record.
         db.runSync(`
           INSERT INTO learning_events (event_id, user_id, session_id, name, article_id, ts, params)
           VALUES (?, ?, ?, 'reading_checkpoint', ?, ?, ?)
           ON CONFLICT(event_id) DO UPDATE SET ts = excluded.ts, params = excluded.params
-        `, eventId, localReader, sessionId, articleId, updatedAt, JSON.stringify({ revision, elapsedMs, location, progress, finished, completion }))
+        `, eventId, localReader, sessionId, articleId, updatedAt, JSON.stringify({ revision, elapsedMs, location, progress, finished }))
       })
-      return completion
+      return result
     },
   }
 }

@@ -8,10 +8,17 @@ export type FeedSnapshot = {
   filteringPending: boolean
 }
 
+export const vocabularySelectionLimit = 8000
+
 export type PostWordHit = {
   word: string
   character: number
   offsetY: number
+  context?: { text: string; character: number }
+}
+
+export function isVocabularySelection(text: string) {
+  return text.length <= vocabularySelectionLimit && /[\p{L}\p{N}]/u.test(text)
 }
 
 export function normalizeVocabularyWord(word: string) {

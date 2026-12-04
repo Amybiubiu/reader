@@ -3,14 +3,16 @@ import { router } from 'expo-router'
 import { memo, useCallback, useEffect, useState } from 'react'
 import { Alert, Pressable, StyleSheet, View } from 'react-native'
 import { Button, Icon, Text } from '../components/ui'
-import type { VocabularyWord } from '../learning/reading-types'
+import type { VocabularySentence } from '../learning/reading-types'
+import { vocabularySourcePrefix } from '../learning/vocabulary-context'
+import { VocabularySentenceText } from '../components/VocabularySentenceText'
 import { articleIdForReadingId } from '../learning/post-reading'
 import { openReadingStore } from '../learning/store'
 import { useI18n } from '../lib/i18n'
 import { usePalette } from '../lib/state'
 import { AccountEmpty } from './AccountListStates'
 
-type VocabularyState = { words: VocabularyWord[]; loading: boolean; error: boolean }
+type VocabularyState = { words: VocabularySentence[]; loading: boolean; error: boolean }
 const initialState: VocabularyState = { words: [], loading: true, error: false }
 
 export function useProfileVocabulary(active: boolean) {
@@ -24,17 +26,17 @@ export function useProfileVocabulary(active: boolean) {
     let listening = true
     setState((current) => ({ ...current, loading: true, error: false }))
     void openReadingStore().then((store) => {
-      if (listening) setState({ words: store.listWords(), loading: false, error: false })
+      if (listening) setState({ words: store.listVocabularySentences(), loading: false, error: false })
     }).catch(() => {
       if (listening) setState((current) => ({ ...current, loading: false, error: true }))
     })
     return () => { listening = false }
   }, [active, revision])
 
-  const remove = useCallback((word: string) => {
+  const remove = useCallback((id: string) => {
     void openReadingStore().then((store) => {
-      store.deleteWord(randomUUID(), word)
-      setState((current) => ({ ...current, words: current.words.filter((entry) => entry.word !== word) }))
+      store.deleteVocabularySentences(randomUUID(), [id])
+      setState((current) => ({ ...current, words: current.words.filter((entry) => entry.id !== id) }))
     }).catch(() => Alert.alert(t('删除失败，请重试', 'Couldn’t delete the word. Try again.')))
   }, [t])
 
@@ -42,34 +44,38 @@ export function useProfileVocabulary(active: boolean) {
 }
 
 export const ProfileVocabularyRow = memo(function ProfileVocabularyRow({ entry, remove }: {
-  entry: VocabularyWord
-  remove: (word: string) => void
+  entry: VocabularySentence
+  remove: (id: string) => void
 }) {
   const p = usePalette()
   const { t } = useI18n()
   const articleId = articleIdForReadingId(entry.articleId)
+  const anchor = vocabularySourcePrefix(entry.text)
+  const definitions = entry.terms.filter(({ meaning }) => !!meaning)
 
   return <View style={[styles.row, { borderColor: p.border }]}>
-    <Pressable accessibilityRole="button" accessibilityHint={t('跳到原文中的这个词', 'Go to this word in the article')}
-      testID={`vocabulary-source-${entry.word}`}
+    <Pressable accessibilityRole="button" accessibilityHint={t('跳到所选文字的原文出处', 'Go to the selected text in the article')}
+      testID={`vocabulary-source-${entry.character}`}
       disabled={articleId === undefined}
       onPress={() => {
         if (articleId === undefined) return
         router.push({ pathname: '/post/[id]', params: {
-          id: String(articleId), paragraph: String(entry.paragraph), character: String(entry.character), word: entry.word,
-          sourceOffsetY: entry.sourceOffsetY === undefined ? undefined : String(entry.sourceOffsetY), edition: entry.edition,
+          id: String(articleId), character: String(entry.character), word: anchor,
+          sourceOffsetY: entry.offsetY === undefined ? undefined : String(entry.offsetY), edition: entry.edition,
         } })
       }}
       style={({ pressed }) => [styles.source, pressed && styles.pressed]}>
-      <Text accessibilityLanguage="en" dynamicTypeRamp="headline" style={styles.word}>{entry.word}</Text>
-      {!!entry.meaning && <Text style={styles.meaning}>{entry.meaning}</Text>}
+      <Text dynamicTypeRamp="headline" style={styles.word}><VocabularySentenceText text={entry.text} terms={entry.terms} /></Text>
+      {definitions.map((term) => <Text key={term.start} style={[styles.meaning, { color: p.secondary }]}>
+        <Text style={{ fontWeight: '600' }}>{term.text}</Text>{'  '}{term.meaning}
+      </Text>)}
       <View style={styles.article}>
         <Icon name="arrow-forward-outline" size={15} color={p.green} />
         <Text accessibilityLanguage="en" style={[styles.articleTitle, { color: p.green }]}>{entry.articleTitle}</Text>
       </View>
     </Pressable>
-    <Pressable testID={`vocabulary-delete-${entry.word}`} accessibilityRole="button"
-      accessibilityLabel={t(`删除 ${entry.word}`, `Delete ${entry.word}`)} onPress={() => remove(entry.word)}
+    <Pressable testID={`vocabulary-delete-${entry.character}`} accessibilityRole="button"
+      accessibilityLabel={t('移除这个句子', 'Remove this sentence')} onPress={() => remove(entry.id)}
       style={({ pressed }) => [styles.delete, pressed && styles.pressed]}>
       <Icon name="trash-outline" size={20} color={p.danger} />
     </Pressable>
@@ -80,7 +86,7 @@ export function ProfileVocabularyEmpty() {
   const { t } = useI18n()
   return <View style={styles.empty}>
     <AccountEmpty variant="plain" style={styles.emptyText}>
-      {t('长按文章里的单词，就能收藏到生词本。', 'Press and hold a word while reading to save it here.')}
+      {t('在文章里选中单词或句子，再通过「查询与收藏」保存。', 'Select a word or a sentence, then choose Look Up & Save.')}
     </AccountEmpty>
     <Button secondary label={t('去阅读', 'Browse articles')}
       onPress={() => router.navigate({ pathname: '/', params: { homeTab: 'today' } })} />
@@ -90,7 +96,7 @@ export function ProfileVocabularyEmpty() {
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, paddingHorizontal: 20, gap: 8 },
   source: { flex: 1, minWidth: 0, paddingVertical: 15, gap: 5 },
-  word: { fontSize: 19, fontWeight: '600' },
+  word: { fontSize: 17, lineHeight: 25, fontWeight: '400' },
   meaning: { fontSize: 15, lineHeight: 22 },
   article: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   articleTitle: { flexShrink: 1, fontSize: 13, lineHeight: 18 },

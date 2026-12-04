@@ -16,7 +16,7 @@ import { ArticleDiscussion, formatLikeCount } from '../../components/ArticleDisc
 import { ArticleImageGrid } from '../../components/ArticleImageGrid'
 import { ArticlePhotoStrip } from '../../components/ArticlePhotoStrip'
 import { ArticlePhotoViewer, type ArticlePhotoSelection } from '../../components/ArticlePhotoViewer'
-import { ArticleReaderBody } from '../../components/ArticleReaderBody'
+import { ArticleReaderBody, type WebVocabularySelection } from '../../components/ArticleReaderBody'
 import { ArticleReadingCelebration } from '../../components/ArticleReadingCelebration'
 import { ArticleReadingProgress } from '../../components/ArticleReadingProgress'
 import { useVocabularySheet } from '../../components/ArticleVocabularyDialog'
@@ -28,8 +28,10 @@ import { ImmersiveBrowserMenu, OriginalArticleBrowser, type BrowserMenuControls 
 import { ReedGlyph } from '../../components/ReedGlyph'
 import { Avatar, MenuGlyph, Page, Text, back, openUrl } from '../../components/ui'
 import { articles } from '../../learning/articles'
-import { chineseDefinitionForWord, normalizeVocabularyWord, postReadingId, type PostFeed, type PostWordHit } from '../../learning/post-reading'
-import type { VocabularyWord } from '../../learning/reading-types'
+import { chineseDefinitionForWord, isVocabularySelection, normalizeVocabularyWord, postReadingId, type PostFeed, type PostWordHit } from '../../learning/post-reading'
+import { readingWordCount } from '../../learning/reading-goal'
+import type { VocabularySentence } from '../../learning/reading-types'
+import { vocabularyContexts, vocabularySentenceId, vocabularyTerm } from '../../learning/vocabulary-context'
 import { usePostDetail } from '../../learning/usePostDetail'
 import { postReadingPosition, readingScrollOffset, resumePostReading, usePostReadingData } from '../../learning/usePostReading'
 import { useReadingCheckpoint } from '../../learning/useReadingCheckpoint'
@@ -109,7 +111,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const glass = useNativeGlass()
   const useEdgeBlur = glass && hasGlassEdgeBlur
   const placeholderInk = p.dark ? p.tertiary : p.secondary
-  const { locale, t, formatDate, formatNumber } = useI18n()
+  const { locale, t, formatDate } = useI18n()
   const englishUI = locale === 'en'
   const navigation = useNavigation()
   const { user, ready: sessionReady, requireUser, fontSize } = useSession()
@@ -202,10 +204,9 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const measuredBody = useRef('')
   const [laidOutBody, setLaidOutBody] = useState('')
   const [preloadedUrl, setPreloadedUrl] = useState<string>()
-  const [selectedWord, setSelectedWord] = useState<PostWordHit>()
+  const [webSelection, setWebSelection] = useState<WebVocabularySelection>()
+  const [vocabulary, setVocabulary] = useState<VocabularySentence[]>([])
   const [, setVocabularySheet] = useVocabularySheet()
-  const lookupTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const [vocabulary, setVocabulary] = useState<VocabularyWord[]>([])
   const verifyBookmark = useRef(false)
   const verifyEdit = useRef(false)
   const numericId = Number(id)
@@ -336,17 +337,10 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const store = reading.data?.store
   useFocusEffect(useCallback(() => {
     if (store) {
-      try { setVocabulary(store.listWords()) } catch {}
+      try { setVocabulary(store.listVocabularySentences()) } catch {}
     }
   }, [store]))
-  useFocusEffect(useCallback(() => {
-    setSelectedWord(undefined)
-    return () => {
-      clearTimeout(lookupTimer.current)
-      lookupTimer.current = undefined
-    }
-  }, []))
-  const savedWords = useMemo(() => vocabulary.map(({ word }) => word), [vocabulary])
+  const savedWords = useMemo(() => vocabulary.flatMap(({ terms }) => terms.map(({ text }) => normalizeVocabularyWord(text))), [vocabulary])
   const readingId = postReadingId(numericId)
   const savedEdition = reading.data?.progress?.location.layoutKey.match(/^post:(original|translated):/)?.[1]
   const resumeEdition = !word && hasSourceBody && (savedEdition === 'original'
@@ -366,9 +360,13 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       // Cached translated text is optional for reading the original article.
     }
   }, [preparedTranslation, resolved, store, viewerId])
-  const canRead = !browserVisible && !composer && !gallery && !selectedWord && focused
-  const checkpoint = useReadingCheckpoint(readingId, store, reading.data?.progress ?? null, canRead)
-  const { record, flush } = checkpoint
+  const canRead = !browserVisible && !composer && !gallery && focused
+  const wordCount = useMemo(() => readingWordCount(originalText, originalBody.html), [originalText, originalBody.html])
+  const checkpoint = useReadingCheckpoint(readingId, store, reading.data?.progress ?? null, canRead, showingSummary ? undefined : wordCount)
+  const { record, flush, dismissCompletion } = checkpoint
+  useEffect(() => {
+    if (!focused) dismissCompletion()
+  }, [dismissCompletion, focused])
   useEffect(() => {
     if (checkpoint.failed) setNotice(t('阅读进度保存失败', 'Couldn’t save reading progress'))
   }, [checkpoint.failed, t])
@@ -453,7 +451,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     }
     saveReadingOffset(offset)
   }
-  const swipeBackBlocked = browserVisible || composer || !!gallery || !!selectedWord
+  const swipeBackBlocked = browserVisible || composer || !!gallery
   // The native zoom patch uses the bounded side to pick the horizontal back direction.
   const swipeBounds = I18nManager.isRTL
     ? { minX: 0, horizontalOnly: true }
@@ -903,56 +901,57 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     router.push({ pathname: '/reader-appearance', params: theme?.fontFamily === 'serif' ? { authoredFont: 'serif' } : {} })
   }
 
-  function openReadingProgress() {
-    flush()
+  function showVocabulary(hit: PostWordHit) {
+    if (!store || !focused || browserVisible || composer || gallery || showingSummary || !isVocabularySelection(hit.word)) return
+    const contexts = vocabularyContexts(hit)
+    if (!contexts.length) return
+    const edition = showingTranslation ? 'translated' : 'original'
+    const entries = contexts.map((context) => ({
+      ...context, id: vocabularySentenceId(readingId, edition, context), term: vocabularyTerm(hit, context),
+    }))
+    const term = entries[0].term
+    const existing = vocabulary.find(({ id }) => id === entries[0].id)
+    const existingTerm = term && existing?.terms.find(({ start, text }) => start === term.start && text === term.text)
+    const collected = entries.every((entry) => vocabulary.some(({ id, terms }) =>
+      id === entry.id && (!entry.term || terms.some(({ start, text }) => start === entry.term?.start && text === entry.term.text))))
+    const key = term && normalizeVocabularyWord(term.text)
     try {
-      const progress = store?.getProgress(readingId)
-      const percentage = formatNumber(progress?.maxProgress ?? 0, { style: 'percent' })
-      const status = progress?.finished ? t('已读完', 'Finished') : t(`已读 ${percentage}`, `${percentage} read`)
-      const seconds = Math.floor((progress?.durationMs ?? 0) / 1000)
-      const duration = t(`累计阅读 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`,
-        `${Math.floor(seconds / 60)} min ${seconds % 60} sec reading time`)
-      Alert.alert(t('阅读进度', 'Reading progress'), status + '\n' + duration)
+      const meaning = existingTerm?.meaning || (key ? chineseDefinitionForWord(numericId, key) : '') || ''
+      const operationId = randomUUID()
+      let displayedOffset = 0
+      const displayedTerms = entries.flatMap((entry) => {
+        const saved = vocabulary.find(({ id }) => id === entry.id)?.terms ?? []
+        const terms = entry.term && !saved.some(({ start, text }) => start === entry.term?.start && text === entry.term.text)
+          ? [...saved, { ...entry.term, meaning }] : saved
+        const display = terms.map((value) => ({ ...value, start: value.start + displayedOffset }))
+        displayedOffset += entry.text.length + 2
+        return display
+      })
+      setVocabularySheet({
+        word: term?.text,
+        sentence: contexts.map(({ text }) => text).join('\n\n'),
+        terms: displayedTerms,
+        savedContexts: key ? vocabulary.filter(({ id, terms }) => id !== existing?.id
+          && terms.some(({ text }) => normalizeVocabularyWord(text) === key)) : [],
+        meaning, collected,
+        onSave(definition) {
+          store.saveVocabularySentences(operationId, entries.map((entry) => ({
+            ...entry, articleId: readingId, edition, offsetY: hit.offsetY,
+            term: entry.term && { ...entry.term, meaning: definition },
+          })))
+          setVocabulary(store.listVocabularySentences())
+          setNotice(t('已加入生词本', 'Saved to Vocabulary'))
+        },
+        onRemove() {
+          store.deleteVocabularySentences(operationId, entries.map(({ id }) => id))
+          setVocabulary(store.listVocabularySentences())
+          setNotice(t('已从生词本移除', 'Removed from Vocabulary'))
+        },
+      })
+      router.push('/word-lookup')
     } catch {
-      setNotice(t('无法读取阅读进度，请重试', 'Couldn’t load the reading progress. Try again.'))
+      setNotice(t('无法查询选中的文字，请重试', 'Couldn’t look up this selection. Try again.'))
     }
-  }
-
-  function chooseVocabulary(hit: PostWordHit) {
-    if (!store || !focused || browserVisible || composer || gallery || showingSummary || selectedWord || lookupTimer.current) return
-    const term = normalizeVocabularyWord(hit.word)
-    if (!term || term.length > 200) return
-    const saved = vocabulary.find((entry) => entry.word === term)
-    setSelectedWord(hit)
-    // Give the native text or WebView a frame to paint the selection before presenting the sheet.
-    lookupTimer.current = setTimeout(() => {
-      lookupTimer.current = undefined
-      try {
-        const operationId = randomUUID()
-        setVocabularySheet({
-          word: hit.word,
-          collected: !!saved,
-          meaning: saved?.meaning || chineseDefinitionForWord(numericId, term) || '',
-          onSave(meaning) {
-            store.saveWord(operationId, {
-              word: term, meaning, articleId: readingId, paragraph: 0, character: hit.character,
-              edition: showingTranslation ? 'translated' : 'original', sourceOffsetY: hit.offsetY,
-            })
-            setVocabulary(store.listWords())
-            setNotice(t('已加入生词本', 'Saved to Vocabulary'))
-          },
-          onRemove() {
-            store.deleteWord(operationId, term)
-            setVocabulary((words) => words.filter(({ word }) => word !== term))
-            setNotice(t('已从生词本移除', 'Removed from Vocabulary'))
-          },
-        })
-        router.push('/word-lookup')
-      } catch {
-        setSelectedWord(undefined)
-        setNotice(t('无法查询这个词，请重试', 'Couldn’t look up this word. Try again.'))
-      }
-    }, 130)
   }
 
   function switchArticle(nextId: number) {
@@ -1144,7 +1143,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     {hasPinnedAuthor && <Animated.View pointerEvents={showPinnedAuthor ? 'box-none' : 'none'}
       accessibilityElementsHidden={!showPinnedAuthor}
       importantForAccessibility={showPinnedAuthor ? 'auto' : 'no-hide-descendants'}
-      style={[styles.pinnedAuthorSlot, { left: pinnedAuthorInset, right: pinnedAuthorInset, opacity: pinnedAuthorOpacity }]}>
+      style={[styles.pinnedAuthorSlot, { left: pinnedAuthorInset, right: pinnedAuthorInset + (store && article ? backButtonSize + headerActionGap : 0), opacity: pinnedAuthorOpacity }]}>
       <Pressable testID="article-pinned-author" accessibilityRole={authorId ? 'button' : undefined}
         accessibilityLabel={authorDisplayName} disabled={!authorId} onPress={openAuthor}
         style={({ pressed }) => [styles.pinnedAuthor, pressed && styles.fadePressed]}>
@@ -1154,6 +1153,13 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     </Animated.View>}
     <View pointerEvents="box-none" style={styles.headerActions}>
       {bookmarkControl}
+      {!!article && !!store && <ArticleReadingProgress daily={checkpoint.daily} articlePercent={checkpoint.percent}
+        durationMs={checkpoint.durationMs} style={styles.headerBookmark}
+        surface={(pressed) => glass
+          ? <GlassControlSurface radius={headerControlSize / 2} style={styles.bookmarkSurface} pressed={pressed} />
+          : <View pointerEvents="none" style={[styles.bookmarkSurface, {
+            backgroundColor: p.background, borderColor: p.border, borderWidth: StyleSheet.hairlineWidth,
+          }]} />} />}
       {menuControl}
     </View>
   </View>
@@ -1270,9 +1276,10 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
                 measuredBody.current = bodyKey
                 requestAnimationFrame(jump)
               }}
-              onLookupWord={store && !showingSummary ? chooseVocabulary : undefined}
+              onVocabularyAction={store && !showingSummary ? showVocabulary : undefined}
+              onWebSelectionChange={setWebSelection}
               savedWords={showingSummary ? undefined : savedWords}
-              wordAnchor={wordRoute?.anchor} selectedWord={selectedWord}
+              wordAnchor={wordRoute?.anchor}
               onWordAnchorOffset={wordRoute ? setSourceY : undefined}
               onLink={openInArticleBrowser} onDoubleTap={() => reactLike(true)} onImage={(url) => {
                 const index = body.images.indexOf(url)
@@ -1330,8 +1337,6 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       accessibilityElementsHidden={composer || !browserSheet.full} importantForAccessibility={composer || !browserSheet.full ? 'no-hide-descendants' : 'auto'}
       style={[styles.bottom, { bottom: footerBottom, marginLeft: left, marginRight: right }]}>
       <View pointerEvents="box-none" style={styles.footerRow}>
-        <ArticleReadingProgress percent={checkpoint.percent} surface={actionSurface}
-          onPress={store ? openReadingProgress : undefined} />
         <Pressable testID="article-like" accessibilityRole="button" accessibilityLabel={article.liked ? t('取消赞', 'Unlike') : t('赞', 'Like')}
           accessibilityState={{ selected: !!article.liked }} accessibilityValue={likeCount ? { text: likeCount } : undefined}
           onPress={() => { reactLike(!article.liked) }} style={styles.footerButton}>
@@ -1358,6 +1363,19 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         </Pressable>)}
       </View>
     </View>}
+    {webSelection && focused && !browserVisible && !composer && !gallery && !showingSummary &&
+      <View pointerEvents="box-none" style={[styles.vocabularySelection, { bottom: footerHeight + 12 }]}>
+        <Pressable testID="article-vocabulary-selection" accessibilityRole="button"
+          onPress={() => {
+            const { hit, clear } = webSelection
+            clear()
+            setWebSelection(undefined)
+            showVocabulary(hit)
+          }} style={({ pressed }) => [styles.vocabularyAction, { backgroundColor: p.raised, borderColor: p.border }, pressed && styles.fadePressed]}>
+          <ReedGlyph name="bookmark" size={17} color={p.foreground} />
+          <Text style={{ color: p.foreground, fontWeight: '600' }}>{t('查询与收藏', 'Look Up & Save')}</Text>
+        </Pressable>
+      </View>}
     {!!noticeText && <View pointerEvents={canChooseBookmarkFolder ? 'box-none' : 'none'}
       style={canChooseBookmarkFolder ? [styles.bottomNoticeContainer, { bottom: footerHeight + 12 }] : styles.noticeContainer}>
       <View style={[styles.notice, canChooseBookmarkFolder && styles.bookmarkNotice]}>
@@ -1405,7 +1423,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       onClose={() => setCommentMenu(undefined)} variant="comment" />
   </>}
   {focused && checkpoint.completion && <ArticleReadingCelebration completion={checkpoint.completion}
-    bottom={footerBottom + actionHeight + 12} onDone={checkpoint.dismissCompletion} />}
+    bottom={footerBottom + actionHeight + 12} onDone={dismissCompletion} />}
   </Page>
 }
 
@@ -1450,7 +1468,7 @@ const styles = StyleSheet.create({
   date: { flexShrink: 1, fontSize: 13 },
   footerBlur: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   bottom: { position: 'absolute', left: 0, right: 0, alignItems: 'center', paddingHorizontal: 16 },
-  footerRow: { width: '100%', maxWidth: 520, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  footerRow: { width: '100%', maxWidth: 520, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 10 },
   footerSurface: { position: 'absolute', top: actionSurfaceInset, bottom: actionSurfaceInset, left: 0, right: 0, borderRadius: actionRadius },
   roundFooterSurface: { left: actionSurfaceInset, right: actionSurfaceInset },
   footerButton: { height: actionHeight, minWidth: 52, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
@@ -1480,6 +1498,9 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
   sendLabel: { fontSize: 15, fontWeight: '600' },
   noticeContainer: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', alignItems: 'center' },
+  vocabularySelection: { position: 'absolute', left: 16, right: 16, alignItems: 'center' },
+  vocabularyAction: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'center',
+    borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingVertical: 10 },
   bottomNoticeContainer: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   notice: { backgroundColor: '#000b', borderRadius: 8, overflow: 'hidden', paddingVertical: 8, paddingHorizontal: 12 },
   bookmarkNotice: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'center', maxWidth: '90%' },

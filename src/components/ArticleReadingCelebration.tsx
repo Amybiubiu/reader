@@ -51,9 +51,8 @@ export function ArticleReadingCelebration({ completion, bottom, onDone }: {
     return () => clearTimeout(timeout)
   }, [onDone, reduceMotion])
   const days = formatNumber(completion.streak)
-  const title = completion.streak > 1
-    ? t(`连续打卡 ${days} 天`, `${days}-day reading streak`)
-    : t('阅读完成', 'Reading complete')
+  const title = t('今天阅读计划已完成', 'Today’s reading plan is complete')
+  const streak = completion.streak > 1 ? t(`连续打卡 ${days} 天`, `${days}-day reading streak`) : undefined
 
   return <View testID="article-reading-celebration" pointerEvents="none" style={styles.overlay}>
     {source && <View testID="article-reading-confetti" style={styles.overlay}
@@ -66,7 +65,10 @@ export function ArticleReadingCelebration({ completion, bottom, onDone }: {
       <View style={[styles.caption, { backgroundColor: p.raised, borderColor: p.border }]}>
         <GlassControlSurface radius={20} interactive={false} />
         <ReedGlyph name="check" color={p.green} size={16} />
-        <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[styles.label, { color: p.foreground }]}>{title}</Text>
+        <View>
+          <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[styles.label, { color: p.foreground }]}>{title}</Text>
+          {!!streak && <Text style={[styles.streak, { color: p.secondary }]}>{streak}</Text>}
+        </View>
       </View>
     </View>
   </View>
@@ -79,4 +81,5 @@ const styles = StyleSheet.create({
   caption: { flexDirection: 'row', alignItems: 'center', gap: 7, paddingVertical: 9, paddingHorizontal: 14,
     borderWidth: StyleSheet.hairlineWidth, borderRadius: 20 },
   label: { fontSize: 14, fontWeight: '600' },
+  streak: { fontSize: 12, marginTop: 3 },
 })

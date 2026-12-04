@@ -1,6 +1,6 @@
 import { memo, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { Animated, RefreshControl, StyleSheet, View, findNodeHandle, type FlatList, type ListRenderItem, type ScrollViewProps } from 'react-native'
-import type { VocabularyWord } from '../learning/reading-types'
+import type { VocabularySentence } from '../learning/reading-types'
 import type { Article } from '../lib/api'
 import { usePalette } from '../lib/state'
 import { AccountArticleSkeleton, AccountEmpty, AccountListFooter, AccountLoading, AccountRetry } from './AccountListStates'
@@ -11,7 +11,7 @@ import { useI18n } from '../lib/i18n'
 
 type FolderRow = { folder: ProfileBookmarkFolder }
 export type ProfileActivityItem = ProfileItem | FolderRow
-export type ProfileListItem = ProfileActivityItem | { vocabulary: VocabularyWord }
+export type ProfileListItem = ProfileActivityItem | { vocabulary: VocabularySentence }
 
 type Props = {
   tab: ProfileTab
@@ -52,7 +52,7 @@ type Props = {
 const emptyRows: ProfileListItem[] = []
 
 function keyForRow(item: ProfileListItem) {
-  if ('vocabulary' in item) return 'word-' + item.vocabulary.word
+  if ('vocabulary' in item) return 'sentence-' + item.vocabulary.id
   return 'folder' in item ? 'folder-' + item.folder.id : profileItemKey(item)
 }
 

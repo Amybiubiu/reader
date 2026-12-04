@@ -2,19 +2,23 @@ import { randomUUID } from 'expo-crypto'
 import { useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
+import { emptyDailyReading, readingDay } from './reading-goal'
 import type { ReadingCompletion, ReadingLocation, ReadingProgress, ReadingStore } from './reading-types'
 
-type Position = { location: ReadingLocation; progress: number }
+type Position = { location: ReadingLocation; progress: number; visible: number }
 const completionReadingMs = 2000
 
-export function useReadingCheckpoint(articleId: string, store: ReadingStore | undefined, initialProgress: ReadingProgress | null, reading = true) {
+export function useReadingCheckpoint(articleId: string, store: ReadingStore | undefined, initialProgress: ReadingProgress | null, reading = true, goalWords?: number) {
   const session = useRef<string>(undefined)
   const [failed, setFailed] = useState(false)
   const [livePercent, setLivePercent] = useState<number>()
+  const [daily, setDaily] = useState(emptyDailyReading)
+  const [durationMs, setDurationMs] = useState<number>()
   const [completion, setCompletion] = useState<ReadingCompletion>()
   const position = useRef<Position>(undefined)
   const saved = useRef<{ position: Position; elapsedMs: number; updatedAt: number }>(undefined)
   const revision = useRef(0)
+  const dailyStart = useRef<{ day: string; progress: number } | undefined>(undefined)
   const focused = useRef(false)
   const startedAt = useRef<number | null>(null)
   const elapsed = useRef(0)
@@ -31,20 +35,31 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore | un
     const finished = current.progress === 1 && (!!initialProgress?.finished
       || (initialProgress?.durationMs ?? 0) + elapsedMs >= completionReadingMs)
     const persistedProgress = finished ? 1 : Math.min(current.progress, 0.99)
+    const day = readingDay()
+    if (dailyStart.current?.day !== day) {
+      if (dailyStart.current) setDaily(emptyDailyReading)
+      dailyStart.current = { day, progress: saved.current?.position.progress ?? initialProgress?.maxProgress ?? 0 }
+    }
+    const eligible = goalWords !== undefined && (elapsedMs >= completionReadingMs || (finished && !initialProgress?.finished))
     try {
-      const completed = store.saveCheckpoint({
+      const result = store.saveCheckpoint({
         articleId, sessionId: session.current ??= randomUUID(), revision: ++revision.current, location: current.location,
         progress: persistedProgress, elapsedMs, finished, updatedAt,
+        daily: eligible ? { day, fromWord: Math.floor(goalWords * dailyStart.current.progress),
+          toWord: Math.floor(goalWords * current.visible),
+          finished: finished && current.visible === 1 && dailyStart.current.progress < 1 } : undefined,
       })
       saved.current = { position: current, elapsedMs, updatedAt }
       setLivePercent(Math.floor(persistedProgress * 100))
-      if (completed) setCompletion(completed)
+      setDurationMs((initialProgress?.durationMs ?? 0) + elapsedMs)
+      if (result) setDaily(result.daily)
+      if (result?.completion) setCompletion(result.completion)
       setFailed(false)
     } catch {
       // Keep the latest position and cumulative time for the next checkpoint.
       setFailed(true)
     }
-  }, [articleId, initialProgress?.durationMs, initialProgress?.finished, initialProgress?.updatedAt, store])
+  }, [articleId, goalWords, initialProgress?.durationMs, initialProgress?.finished, initialProgress?.maxProgress, initialProgress?.updatedAt, store])
 
   const start = useCallback(() => {
     if (readingNow.current && focused.current && AppState.currentState === 'active' && position.current && startedAt.current === null) {
@@ -63,6 +78,7 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore | un
   useFocusEffect(useCallback(() => {
     if (!store) return
     focused.current = true
+    try { setDaily(store.getDailyReadingProgress()) } catch { setFailed(true) }
     start()
     flush()
     const interval = setInterval(() => {
@@ -70,6 +86,7 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore | un
     }, 1000)
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
+        try { setDaily(store.getDailyReadingProgress()) } catch { setFailed(true) }
         start()
         flush()
       } else pause()
@@ -92,8 +109,8 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore | un
     const progress = Math.max(previous?.progress ?? initialProgress?.maxProgress ?? 0, visibleProgress)
     if (!previous || previous.location.offsetY !== location.offsetY || previous.location.layoutKey !== location.layoutKey
       || previous.location.paragraph !== location.paragraph || previous.location.fraction !== location.fraction
-      || previous.progress !== progress) {
-      position.current = { location, progress }
+      || previous.progress !== progress || previous.visible !== visibleProgress) {
+      position.current = { location, progress, visible: visibleProgress }
       start()
       if (focused.current) flush()
     }
@@ -103,7 +120,8 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore | un
   const dismissCompletion = useCallback(() => setCompletion(undefined), [])
 
   return {
-    currentLocation, failed, flush, record, completion, dismissCompletion,
+    currentLocation, failed, flush, record, completion, dismissCompletion, daily,
+    durationMs: durationMs ?? initialProgress?.durationMs ?? 0,
     percent: livePercent ?? Math.floor((initialProgress?.maxProgress ?? 0) * 100),
   }
 }
