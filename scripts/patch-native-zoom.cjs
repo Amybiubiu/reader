@@ -111,3 +111,92 @@ if (legacyHandoff.test(patchedSource)) {
   if (legacyHandoff.test(nativeSource)) throw new Error(`Review the previous Reed zoom patch for ${transition}.`)
   writeFileSync(transition, nativeSource)
 }
+
+const zoomEnabler = 'class LinkZoomTransitionEnabler: LinkZoomExpoView {'
+patch(transition, zoomEnabler, `private final class ReedZoomSourceScrollGate: UIGestureRecognizer {
+  private var holdToken: UUID?
+  private var hasTouch = false
+  private var holding: Bool { holdToken != nil }
+
+  func hold(during coordinator: UIViewControllerTransitionCoordinator) {
+    guard !holding else { return }
+    let token = UUID()
+    holdToken = token
+    if !coordinator.animate(alongsideTransition: nil, completion: { [weak self] _ in self?.release(token) }) {
+      release(token)
+    }
+  }
+
+  private func release(_ token: UUID) {
+    guard holdToken == token else { return }
+    holdToken = nil
+    if hasTouch && state == .possible { state = .failed }
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    hasTouch = true
+    if !holding { state = .failed }
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+    state = holding ? .recognized : .failed
+  }
+
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+    state = .failed
+  }
+
+  override func reset() {
+    super.reset()
+    hasTouch = false
+  }
+
+  override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
+    !holding && super.canBePrevented(by: preventingGestureRecognizer)
+  }
+}
+
+private func reedHoldZoomSourceScrolls(_ source: UIView, from zoomed: UIViewController) {
+  func hold(_ source: UIView, from zoomed: UIViewController, during coordinator: UIViewControllerTransitionCoordinator) {
+    // During a push the zoomed controller is the destination. Only a return holds the list.
+    guard coordinator.isAnimated, coordinator.viewController(forKey: .from) === zoomed else { return }
+    var ancestor = source.superview
+    while let view = ancestor {
+      ancestor = view.superview
+      guard let scroll = view as? UIScrollView else { continue }
+      let gate: ReedZoomSourceScrollGate
+      if let existing = scroll.gestureRecognizers?.compactMap({ $0 as? ReedZoomSourceScrollGate }).first {
+        gate = existing
+      } else {
+        gate = ReedZoomSourceScrollGate(target: nil, action: nil)
+        gate.cancelsTouchesInView = false
+        scroll.addGestureRecognizer(gate)
+        scroll.panGestureRecognizer.require(toFail: gate)
+      }
+      // A drag already in progress can begin when UIKit releases its zoom artwork.
+      gate.hold(during: coordinator)
+    }
+  }
+
+  if let coordinator = zoomed.transitionCoordinator {
+    hold(source, from: zoomed, during: coordinator)
+  } else {
+    DispatchQueue.main.async { [weak source, weak zoomed] in
+      guard let source, let zoomed, let coordinator = zoomed.transitionCoordinator else { return }
+      hold(source, from: zoomed, during: coordinator)
+    }
+  }
+}
+
+${zoomEnabler}`)
+
+const zoomSourceProvider = '        controller.preferredTransition = .zoom(options: options) { _ in'
+patch(transition, zoomSourceProvider, '        controller.preferredTransition = .zoom(options: options) { context in')
+const zoomSourceReturn = `          return view
+        }
+        return`
+patch(transition, zoomSourceReturn, `          if sourceInfo?.animateAspectRatioChange == true {
+            reedHoldZoomSourceScrolls(view, from: context.zoomedViewController)
+          }
+${zoomSourceReturn}`)
