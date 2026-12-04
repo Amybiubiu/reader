@@ -1,13 +1,13 @@
 import { randomUUID } from 'expo-crypto'
 import { useFocusEffect } from 'expo-router'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import type { ReadingLocation, ReadingProgress, ReadingStore } from './reading-types'
 
 type Position = { location: ReadingLocation; progress: number }
 
-export function useReadingCheckpoint(articleId: string, store: ReadingStore, initialProgress: ReadingProgress | null) {
-  const [sessionId] = useState(randomUUID)
+export function useReadingCheckpoint(articleId: string, store: ReadingStore | undefined, initialProgress: ReadingProgress | null, reading = true) {
+  const session = useRef<string>(undefined)
   const [failed, setFailed] = useState(false)
   const position = useRef<Position>(undefined)
   const saved = useRef<{ position: Position; elapsedMs: number; updatedAt: number }>(undefined)
@@ -15,16 +15,18 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore, ini
   const focused = useRef(false)
   const startedAt = useRef<number | null>(null)
   const elapsed = useRef(0)
+  const readingNow = useRef(reading)
+  readingNow.current = reading
 
   const flush = useCallback(() => {
     const current = position.current
-    if (!current) return
+    if (!store || !current) return
     const elapsedMs = Math.floor(elapsed.current + (startedAt.current === null ? 0 : performance.now() - startedAt.current))
     if (saved.current?.position === current && saved.current.elapsedMs === elapsedMs) return
     const updatedAt = Math.max(Date.now(), (saved.current?.updatedAt ?? initialProgress?.updatedAt ?? 0) + 1)
     try {
       store.saveCheckpoint({
-        articleId, sessionId, revision: ++revision.current, location: current.location, progress: current.progress,
+        articleId, sessionId: session.current ??= randomUUID(), revision: ++revision.current, location: current.location, progress: current.progress,
         elapsedMs, finished: current.progress === 1, updatedAt,
       })
       saved.current = { position: current, elapsedMs, updatedAt }
@@ -33,10 +35,10 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore, ini
       // Keep the latest position and cumulative time for the next checkpoint.
       setFailed(true)
     }
-  }, [articleId, initialProgress?.updatedAt, sessionId, store])
+  }, [articleId, initialProgress?.updatedAt, store])
 
   const start = useCallback(() => {
-    if (focused.current && AppState.currentState === 'active' && position.current && startedAt.current === null) {
+    if (readingNow.current && focused.current && AppState.currentState === 'active' && position.current && startedAt.current === null) {
       startedAt.current = performance.now()
     }
   }, [])
@@ -50,6 +52,7 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore, ini
   }, [flush])
 
   useFocusEffect(useCallback(() => {
+    if (!store) return
     focused.current = true
     start()
     flush()
@@ -68,7 +71,12 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore, ini
       subscription.remove()
       pause()
     }
-  }, [flush, pause, start]))
+  }, [flush, pause, start, store]))
+
+  useEffect(() => {
+    if (reading) start()
+    else pause()
+  }, [pause, reading, start])
 
   const record = useCallback((location: ReadingLocation, visibleProgress: number) => {
     const previous = position.current
