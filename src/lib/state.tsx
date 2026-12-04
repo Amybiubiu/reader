@@ -1,3 +1,5 @@
+import { setArticleActionForeground, setArticleActionViewer } from '../learning/article-actions'
+import { warmToday } from '../learning/offline-library'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { router } from 'expo-router'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react'
@@ -31,6 +33,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
       const current = await getCurrentUser()
       if (revision === sessionRevision.current) {
         setProfileViewer(current?.userId)
+        setArticleActionViewer(current?.userId)
         setUser(current)
       }
       return current
@@ -45,6 +48,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
       if (!active || revision !== sessionRevision.current) return
       if (cached) {
         setProfileViewer(cached.userId)
+        setArticleActionViewer(cached.userId)
         setUser(cached)
         setReady(true)
       }
@@ -53,13 +57,22 @@ export function SessionProvider({ children }: PropsWithChildren) {
       void hydrated.then(() => { if (active) return refresh() }).catch(() => {})
     }
     refreshWhenReady()
+    void warmToday()
+    setArticleActionForeground(AppState.currentState === 'active')
+    const refreshOfflineToday = setInterval(() => {
+      if (AppState.currentState === 'active') void warmToday()
+    }, 2 * 60_000)
     const foreground = AppState.addEventListener('change', (state) => {
-      if (state === 'active') refreshWhenReady()
+      setArticleActionForeground(state === 'active')
+      if (state === 'active') {
+        refreshWhenReady()
+        void warmToday()
+      }
     })
     void AsyncStorage.getItem(fontKey).then((saved) => {
       if (saved === 'medium' || saved === 'large') setFontState(saved)
     }).catch(() => {})
-    return () => { active = false; foreground.remove() }
+    return () => { active = false; clearInterval(refreshOfflineToday); foreground.remove() }
   }, [refresh])
 
   return <SystemTextScale.Provider value={fontScale}><Session.Provider value={{
@@ -68,6 +81,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
       const current = await signInWithCode(phone, code)
       sessionRevision.current++
       setProfileViewer(current.userId)
+      setArticleActionViewer(current.userId)
       setUser(current)
       setReady(true)
     },
@@ -76,6 +90,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
       await clearSession()
       sessionRevision.current++
       setProfileViewer()
+      setArticleActionViewer()
       setUser(null)
       setReady(true)
     },

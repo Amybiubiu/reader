@@ -1,3 +1,6 @@
+import { applyArticleActions, queueArticleAction, useArticleActions } from '../learning/article-actions'
+import { isOfflineReadingSupported } from '../learning/store'
+import { useOfflineImage } from '../learning/offline-media'
 import { Image } from 'expo-image'
 import { router } from 'expo-router'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -70,9 +73,11 @@ export function ArticleCard({
   const localReaction = selection?.scope === scope
     && (selection.pending || (selection.source.liked === article.liked && selection.source.disliked === article.disliked
       && selection.source.likeCnt === article.likeCnt)) ? selection : undefined
-  const liked = localReaction?.value.liked ?? article.liked
-  const disliked = localReaction?.value.disliked ?? article.disliked
-  const likeCount = localReaction?.value.likeCnt ?? article.likeCnt
+  const actionState = useArticleActions(user?.userId)
+  const actionArticle = applyArticleActions(article, actionState)
+  const liked = localReaction?.value.liked ?? actionArticle.liked
+  const disliked = localReaction?.value.disliked ?? actionArticle.disliked
+  const likeCount = localReaction?.value.likeCnt ?? actionArticle.likeCnt
   useEffect(() => () => { voting.current?.abort(); voting.current = null }, [scope])
   useEffect(() => {
     if (!didTapLike.current) return
@@ -96,6 +101,12 @@ export function ArticleCard({
     }
     if (voting.current || !requireUser()) return
     if (choice === 'like') didTapLike.current = true
+    if (isOfflineReadingSupported && user) {
+      const { value } = nextArticleReaction({ liked, disliked, likeCnt: likeCount }, choice)
+      try { await queueArticleAction(user.userId, article, { kind: 'vote', value: value.liked ? 'like' : value.disliked ? 'dislike' : 'none' }, recommId) }
+      catch (error) { if (currentScope.current === scope) Alert.alert(message(error, locale)) }
+      return
+    }
     const controller = new AbortController()
     voting.current = controller
     const { path, value } = nextArticleReaction({ liked, disliked, likeCnt: likeCount }, choice)
@@ -134,6 +145,7 @@ export function ArticleCard({
   const smallCover = homeFeed === 'today' || topic
   const cover = !grid && article.mod !== 'rejected' && (smallCover || article.picSize === 0 || article.picSize === 1)
     ? webUrl(article.mainPicUrl) : null
+  const coverSource = useOfflineImage(cover)
   const large = !!cover && article.picSize === 1 && !smallCover
   const coverAspectRatio = cover && coverDimensions?.url === cover ? coverDimensions.aspectRatio : 1.8
   const username = article.username || article.userName
@@ -269,7 +281,7 @@ export function ArticleCard({
           {!!title && <Text dynamicTypeRamp="headline" lineBreakStrategyIOS="standard" numberOfLines={2}
             style={{ fontSize: titleSize, lineHeight: titleSize * 1.5, letterSpacing: titleSize * 0.01,
               fontWeight: p.dark ? '600' : '500' }}>{title}</Text>}
-          {large && <Image source={cover} contentFit="cover" recyclingKey={cover} cachePolicy="memory-disk" transition={300}
+          {large && <Image source={coverSource} contentFit="cover" recyclingKey={cover} cachePolicy="memory-disk" transition={300}
             onLoad={({ source }) => {
               if (source.width > 0 && source.height > 0) setCoverDimensions({ url: cover, aspectRatio: source.width / source.height })
             }} style={[styles.large, { aspectRatio: coverAspectRatio, backgroundColor: p.dark ? p.raised : '#fafafa' }]} />}
@@ -279,7 +291,7 @@ export function ArticleCard({
               letterSpacing: excerptSize * 0.001, color: title ? (p.dark || tintedProfile ? p.secondary : '#5c6062') : p.foreground }}>{excerpt}</Text>}
           {photos.length > 0 && <ArticleImageGrid images={photos} firstImage={article.firstContentImage} variant="feed" />}
         </View>
-        {!!cover && !large && <Image source={cover} contentFit="cover" recyclingKey={cover} cachePolicy="memory-disk" transition={300}
+        {!!cover && !large && <Image source={coverSource} contentFit="cover" recyclingKey={cover} cachePolicy="memory-disk" transition={300}
           style={[styles.cover, { backgroundColor: p.dark ? p.raised : '#fafafa' }]} />}
       </View>
     </Pressable>

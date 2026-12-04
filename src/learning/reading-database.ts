@@ -1,16 +1,16 @@
 import type { SQLiteDatabase } from 'expo-sqlite'
 import { DomUtils, parseDocument } from 'htmlparser2'
 import type { Article, Detail } from '../lib/api'
-import { offlineTodayDetails, offlineTodayItems } from './offline-seed'
+import { getOfflineDetail } from './offline-seed'
 import { articleIdForReadingId, normalizeVocabularyWord, postReadingId, type FeedSnapshot } from './post-reading'
 import type { ReadingCheckpointResult, ReadingCompletion, ReadingProgress, ReadingStore, VocabularySentence, VocabularyTerm, VocabularyWord } from './reading-types'
-import { dailyArticleGoal, dailyWordGoal, readingDay, type DailyReadingProgress } from './reading-goal'
+import { hasMetDailyReadingGoal, readingDay, type DailyReadingProgress } from './reading-goal'
 import { getReadingResetRevision, notifyReadingReset } from './reading-reset'
-import { learningSchema, offlinePostSchema, readingCheckinSchema, readingDailyGoalSchema, vocabularySelectionSchema } from './schema'
+import { learningSchema, offlinePostSchema, readingCheckinSchema, readingDailyGoalSchema, vocabularySelectionSchema, offlineLibrarySchema } from './schema'
 import { vocabularyContexts, vocabularySentenceId, vocabularyTerm } from './vocabulary-context'
 
 const localReader = 'device-reader'
-const schemaVersion = 5
+const schemaVersion = 6
 const seedViewer = 'bundled'
 
 const viewerKey = (viewerId?: number) => viewerId == null ? 'guest' : `user:${viewerId}`
@@ -60,22 +60,15 @@ export async function initializeReadingDatabase(db: ReadingDatabase) {
     }
     if ((version?.user_version ?? 0) < 2) {
       await db.execAsync(offlinePostSchema)
-      await db.runAsync(feedCacheSql, seedViewer, 'today', JSON.stringify({
-        items: offlineTodayItems,
-        filteringPending: false,
-      } satisfies FeedSnapshot))
-      for (const detail of offlineTodayDetails) {
-        const { article } = detail
-        await db.runAsync(registerArticleSql, postReadingId(article.articleId), article.title ?? '')
-        await db.runAsync(postCacheSql, seedViewer, article.articleId, JSON.stringify(detail))
-      }
+
     }
     if ((version?.user_version ?? 0) < 3) await db.execAsync(readingCheckinSchema)
     if ((version?.user_version ?? 0) < 4) {
       await db.execAsync(vocabularySelectionSchema)
       migrateWordNotebook(db)
     }
-    await db.execAsync(readingDailyGoalSchema)
+    if ((version?.user_version ?? 0) < 5) await db.execAsync(readingDailyGoalSchema)
+    await db.execAsync(offlineLibrarySchema)
     await db.execAsync(`PRAGMA user_version = ${schemaVersion}`)
   })
 }
@@ -127,15 +120,15 @@ function dailyReadingProgress(db: ReadingDatabase, day: string): DailyReadingPro
       EXISTS(SELECT 1 FROM reading_checkins WHERE day = ? AND goal_achieved = 1) AS checkedIn
     FROM reading_daily_articles WHERE day = ?
   `, day, day)
-  return { articles: totals?.articles ?? 0, words: totals?.words ?? 0, checkedIn: totals?.checkedIn === 1 }
+  const progress = { articles: totals?.articles ?? 0, words: totals?.words ?? 0 }
+  return { ...progress, checkedIn: totals?.checkedIn === 1 && hasMetDailyReadingGoal(progress) }
 }
 
-function recordReadingDay(db: ReadingDatabase, day: string): ReadingCompletion | undefined {
-  const added = db.runSync(`
+function recordReadingDay(db: ReadingDatabase, day: string): ReadingCompletion {
+  db.runSync(`
     INSERT INTO reading_checkins (day, goal_achieved) VALUES (?, 1)
     ON CONFLICT(day) DO UPDATE SET goal_achieved = 1 WHERE goal_achieved = 0
   `, day)
-  if (!added.changes) return undefined
   const days = db.getFirstSync<{ streak: number }>(`
     WITH RECURSIVE consecutive(day, streak) AS (
       SELECT ?, 1
@@ -194,12 +187,13 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
     getPost(id, viewerId) {
       if (id > 0) {
         const viewer = viewerKey(viewerId)
-        const row = db.getFirstSync<CachedPayload>(`
-          SELECT payload FROM reading_post_cache
-          WHERE article_id = ? AND viewer IN (?, ?)
-          ORDER BY viewer = ? DESC LIMIT 1
+        const row = db.getFirstSync<CachedPayload & { viewer: string }>(`
+          SELECT viewer, payload FROM reading_post_cache
+          WHERE article_id = ? AND viewer IN (?, 'public', ?)
+          ORDER BY CASE viewer WHEN ? THEN 0 WHEN 'public' THEN 1 ELSE 2 END LIMIT 1
         `, id, viewer, seedViewer, viewer)
-        return row?.payload == null ? null : JSON.parse(row.payload) as Detail
+        if (row && row.viewer !== seedViewer) return row.payload == null ? null : JSON.parse(row.payload) as Detail
+        return getOfflineDetail(id) ?? (row?.payload == null ? null : JSON.parse(row.payload) as Detail)
       }
       const row = db.getFirstSync<{ title: string; paragraphs: string }>(`
         SELECT title, paragraphs FROM learning_articles WHERE id = ?
@@ -210,15 +204,75 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
         article: { articleId: id, title: row.title, content: paragraphs.join('\n\n'), contentLang: 'en', source: 'Reed' },
       }
     },
+    getOfflinePostStates(ids, viewerId) {
+      const rows = db.getAllSync<{
+        articleId: number; readable: number; liked: number | null; disliked: number | null
+        bookmarked: number | null; likeCnt: number | null
+      }>(`
+        SELECT article_id AS articleId,
+          CASE WHEN payload IS NULL THEN 0 ELSE
+            lower(replace(json_extract(payload, '$.article.contentLang'), '_', '-')) GLOB 'en-*'
+              OR lower(json_extract(payload, '$.article.contentLang')) = 'en'
+          END AND COALESCE(json_extract(payload, '$.article.mod'), '') NOT IN ('pending', 'rejected', 'degraded')
+            AND (length(trim(COALESCE(json_extract(payload, '$.article.content'), ''))) > 0
+              OR length(trim(COALESCE(json_extract(payload, '$.article.htmlContent'), ''))) > 0) AS readable,
+          json_extract(payload, '$.article.liked') AS liked,
+          json_extract(payload, '$.article.disliked') AS disliked,
+          json_extract(payload, '$.article.bookmarked') AS bookmarked,
+          json_extract(payload, '$.article.likeCnt') AS likeCnt
+        FROM reading_post_cache
+        WHERE viewer = ? AND article_id IN (SELECT value FROM json_each(?))
+      `, viewerKey(viewerId), JSON.stringify(ids))
+      return new Map(rows.map(({ articleId, readable, liked, disliked, bookmarked, likeCnt }) => [articleId, {
+        readable: !!readable, liked: liked == null ? undefined : !!liked, disliked: disliked == null ? undefined : !!disliked,
+        bookmarked: bookmarked == null ? undefined : !!bookmarked, likeCnt: likeCnt ?? undefined,
+      }]))
+    },
+    getUnavailableOfflineSources(viewerId) {
+      const rows = db.getAllSync<{ key: string }>(`
+        SELECT key FROM reading_offline_resource WHERE viewer = ?
+        AND ((key GLOB 'blocked:*' AND payload = 'true') OR (key GLOB 'profile:*' AND payload IS NULL))
+      `, viewerKey(viewerId))
+      return new Set(rows.map(({ key }) => Number(key.slice(key.indexOf(':') + 1))))
+    },
     savePost(detail, viewerId) {
       write(() => {
         registerPost(detail.article)
         db.runSync(postCacheSql, viewerKey(viewerId), detail.article.articleId, JSON.stringify(detail))
       })
     },
+    savePublicPost(detail) {
+      write(() => {
+        registerPost(detail.article)
+        db.runSync(postCacheSql, 'public', detail.article.articleId, JSON.stringify(detail))
+      })
+    },
     removePost(id, viewerId) {
       // An explicit denial masks the bundled article for this viewer.
       db.runSync(postCacheSql, viewerKey(viewerId), id, null)
+    },
+    readOfflineResource<T>(key: string, viewerId?: number) {
+      const row = db.getFirstSync<CachedPayload>('SELECT payload FROM reading_offline_resource WHERE viewer = ? AND key = ?',
+        viewerKey(viewerId), key)
+      return row ? (row.payload === null ? null : JSON.parse(row.payload) as T) : undefined
+    },
+    saveOfflineResource(key, value, viewerId) {
+      db.runSync(`INSERT INTO reading_offline_resource (viewer, key, payload) VALUES (?, ?, ?)
+        ON CONFLICT(viewer, key) DO UPDATE SET payload = excluded.payload`,
+      viewerKey(viewerId), key, value === null ? null : JSON.stringify(value))
+    },
+    getArticleActions(viewerId) {
+      return db.getAllSync<{ payload: string }>('SELECT payload FROM reading_article_action WHERE viewer = ?', viewerKey(viewerId))
+        .map(({ payload }) => JSON.parse(payload))
+    },
+    saveArticleAction(viewerId, action) {
+      db.runSync(`INSERT INTO reading_article_action (viewer, article_id, kind, payload) VALUES (?, ?, ?, ?)
+        ON CONFLICT(viewer, article_id, kind) DO UPDATE SET payload = excluded.payload`,
+      viewerKey(viewerId), action.article.articleId, action.kind, JSON.stringify(action))
+    },
+    removeArticleAction(viewerId, articleId, kind) {
+      db.runSync('DELETE FROM reading_article_action WHERE viewer = ? AND article_id = ? AND kind = ?',
+        viewerKey(viewerId), articleId, kind)
     },
     registerPost,
     getProgress(id) {
@@ -352,6 +406,7 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
 
         if (daily && (daily.finished || daily.toWord > daily.fromWord)) {
           const { day, fromWord, toWord, finished: finishedForDay } = daily
+          const previousDaily = dailyReadingProgress(db, day)
           const saved = db.runSync(`
             INSERT INTO reading_daily_articles (day, article_id, words, furthest_word, finished)
             VALUES (?, ?, MAX(0, ? - ?), ?, ?)
@@ -363,7 +418,7 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
           `, day, articleId, toWord, fromWord, toWord, finishedForDay ? 1 : 0, fromWord)
           if (saved.changes) {
             const totals = dailyReadingProgress(db, day)
-            const completion = !totals.checkedIn && (totals.articles >= dailyArticleGoal || totals.words >= dailyWordGoal)
+            const completion = !previousDaily.checkedIn && hasMetDailyReadingGoal(totals)
               ? recordReadingDay(db, day) : undefined
             result = { ...result, daily: completion ? { ...totals, checkedIn: true } : totals, completion }
           }

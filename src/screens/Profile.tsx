@@ -3,7 +3,7 @@ import { router, useFocusEffect } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Animated, Platform, Pressable, Share, StyleSheet, View, useWindowDimensions,
-  type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
+  type FlatList, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AnchoredMenu, useReduceMotion, type MenuAction } from '../components/AnchoredMenu'
 import { ArticleCard } from '../components/ArticleCard'
@@ -15,16 +15,17 @@ import { LoginInline } from '../components/LoginInline'
 import { NativeMenuButton, SystemGlassAction, hasNativeMenu } from '../components/NativeMenuButton'
 import { PullRefreshIndicator, usePullToRefresh } from '../components/PullToRefresh'
 import { Avatar, Icon, MenuGlyph, Page, Text, openUrl } from '../components/ui'
-import { isOfflineReadingSupported } from '../learning/store'
-import { ApiError, api, assertSuccess, message, origin, type Article, type User } from '../lib/api'
+import { useOfflineImage } from '../learning/offline-media'
+import { isOfflineReadingSupported, openReadingStore } from '../learning/store'
+import { ApiError, api, assertSuccess, message, origin, webUrl, type Article, type User } from '../lib/api'
 import { useProfileResource, type ProfileDetails } from '../lib/profile-resource'
 import { useResource } from '../lib/resource'
 import { PaletteProvider, useAllowTextScaling, usePalette, useSession } from '../lib/state'
 import { AccountLoading, AccountRetry } from './AccountListStates'
-import { ProfileActivityList, type ProfileActivityItem } from './ProfileActivityList'
+import { ProfileActivityList, type ProfileActivityItem, type ProfileListItem } from './ProfileActivityList'
 import { ProfileBookmarkFolderRow, type BookmarkMode, type ProfileBookmarkFolder } from './ProfileBookmarks'
 import { ProfileCommunity } from './ProfileCommunity'
-import { ProfileAtmosphere, ProfileCover, useProfilePalette } from './ProfileCover'
+import { ProfileAtmosphere, ProfileCover, SiteProfileAtmosphere, useProfilePalette } from './ProfileCover'
 import { ProfileRating } from './ProfileRating'
 import { useProfileScrollOffsets } from './useProfileScrollOffsets'
 import { usePagedTabs } from '../lib/usePagedTabs'
@@ -48,6 +49,13 @@ type Account = ProfileDetails & {
 }
 const profileRefreshInterval = 15000
 const profileSoftEdgeTail = 14
+const siteHeaderHorizontalPadding = 16
+const siteSubscriberAvatarSize = 28
+const siteSubscriberAvatarGap = 7
+const siteSubscriberUnits = {
+  en: [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']],
+  'zh-CN': [[1e12, '万亿'], [1e8, '亿'], [1e4, '万']],
+} as const
 type HeaderPosition = 'scrolling' | 'pinned' | 'under'
 
 export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: boolean; initialTab?: string }) {
@@ -60,8 +68,11 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const routeId = Number(id)
   const userId = mine ? user?.userId : Number.isSafeInteger(routeId) && routeId > 0 ? routeId : undefined
   const own = !!userId && userId === user?.userId
-  const profile = useProfileResource<Account>(userId, own)
+  const profile = useProfileResource<Account>(userId, own, user?.userId)
   const value = profile.value?.userId ? profile.value : undefined
+  const siteList = useRef<FlatList<ProfileListItem> | null>(null)
+  const siteHeaderHeight = useRef(0)
+  const bindSiteList = useCallback((list: FlatList<ProfileListItem> | null) => { siteList.current = list }, [])
   const site = value?.userType === 'SITE'
   const guest = mine && !user
   const hasVocabulary = isOfflineReadingSupported && own && !site
@@ -114,11 +125,26 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     return () => clearTimeout(delay)
   }, [profile.loading, userId, value])
   const blocked = useResource<boolean>(user && userId && !own ? '/hasBlockedUser?blockedUserId=' + userId : null)
-  const isBlocked = blocked.value === true
+  const [savedBlock, setSavedBlock] = useState<{ viewer: number; source: number; blocked: boolean }>()
+  const account = user?.userId
+  useEffect(() => {
+    if (!isOfflineReadingSupported || !account || !userId || own) return
+    let active = true
+    void openReadingStore().then((store) => {
+      if (!active) return
+      const key = 'blocked:' + userId
+      if (typeof blocked.value === 'boolean') store.saveOfflineResource(key, blocked.value, account)
+      const cached = store.readOfflineResource<boolean>(key, account) === true
+      setSavedBlock({ viewer: account, source: userId, blocked: cached })
+    }).catch(() => {})
+    return () => { active = false }
+  }, [account, blocked.value, own, userId])
+  const isBlocked = blocked.value ?? (savedBlock?.viewer === account && savedBlock?.source === userId && savedBlock?.blocked) === true
   const SiteEdge = site && !isBlocked ? ProfileEdge : null
   const SiteEdgeLabel = SiteEdge ? SystemHomeChannelLabel : null
   const artwork = !isBlocked ? value : undefined
   const p = useProfilePalette(basePalette, {
+    site,
     cover: artwork?.bgImage,
     avatar: artwork?.avatar,
     localCover: profile.localCover,
@@ -195,7 +221,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     ? scrollHosts[tab.id] : null
   const accountId = value?.userId
   const viewerId = user?.userId
-  const tintedProfile = p.atmosphere !== undefined
+  const tintedProfile = site || p.atmosphere !== undefined
   const renderRow = useCallback(({ item }: { item: ProfileActivityItem }) => 'folder' in item
     ? <ProfileBookmarkFolderRow folder={item.folder} userId={accountId ?? 0} />
     : 'comment' in item ? <ProfileCommentRow item={item} ownId={viewerId} />
@@ -376,7 +402,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const moreLabel = t('更多', 'More')
   const menuIcon = <MenuGlyph overPhoto={coverControls} />
   const siteUrl = value?.urlKey ? (/^https?:\/\//i.test(value.urlKey) ? value.urlKey : 'https://' + value.urlKey) : undefined
-  const siteToolbarColor = compactSiteHeader ? p.background : p.atmosphere?.join ?? p.background
+  const siteToolbarColor = compactSiteHeader || !p.siteAtmosphere ? p.background : 'transparent'
   const controls = <View pointerEvents="box-none" style={[styles.controls, {
     paddingTop: top,
     paddingLeft: left + backButtonInset,
@@ -407,12 +433,44 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   </View>
 
   const openRelations = () => router.push({ pathname: '/my-following', params: { userId: String(userId), direction } })
-  const relationRow = (relationUsers.length > 0 || !!relations.error) && <View pointerEvents="box-none" style={site ? styles.siteRelations : styles.userRelations}>
-    {!site && <Pressable accessibilityRole="button" onPress={openRelations}
+  const relationRetry = !!relations.error && <Pressable accessibilityRole="button" onPress={() => void relations.reload()}
+    style={({ pressed }) => [pressed && styles.pressed]}>
+    <Text style={{ fontSize: 12, color: site ? p.secondary : p.dark ? p.tertiary : '#999' }}>{t('加载失败，点击重试', 'Couldn’t load. Tap to retry.')}</Text>
+  </Pressable>
+  const subscriberCount = relations.value?.total
+  const subscriberLabel = (compact = false) => {
+    if (typeof subscriberCount !== 'number' || !Number.isSafeInteger(subscriberCount) || subscriberCount < relationUsers.length) {
+      return t('订阅者', 'Subscribers')
+    }
+    // Hermes on iOS can ignore Intl.NumberFormat's compact notation option.
+    const unit = compact ? siteSubscriberUnits[locale].find(([threshold]) => subscriberCount >= threshold) : undefined
+    const count = unit
+      ? formatNumber(subscriberCount / unit[0], { maximumFractionDigits: 1 }) + unit[1]
+      : formatNumber(subscriberCount)
+    return t(`${count} 位订阅者`, `${count} ${subscriberCount === 1 ? 'subscriber' : 'subscribers'}`)
+  }
+  const relationWidth = width - left - right - 2 * siteHeaderHorizontalPadding
+  const profilePreviewCount = Math.max(1, Math.floor((relationWidth + siteSubscriberAvatarGap) / (siteSubscriberAvatarSize + siteSubscriberAvatarGap)))
+  const siteRelations = site && (relationUsers.length > 0 ? <Pressable accessibilityRole="button" accessibilityLabel={subscriberLabel()}
+    accessibilityHint={t('查看订阅者', 'View the subscriber list')} testID="profile-site-subscribers" onPress={openRelations}
+    style={({ pressed }) => [styles.siteRelations, pressed && styles.pressed]}>
+    <View style={styles.siteRelationAvatars} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      {relationUsers.slice(0, profilePreviewCount).map((item) => <Avatar key={item.userId}
+        uri={item.avatar} name={item.username} size={siteSubscriberAvatarSize} userId={item.userId} />)}
+    </View>
+    <View style={styles.siteRelationCaption}>
+      <Text testID="profile-site-subscriber-label" numberOfLines={1} style={[styles.siteRelationHeading, { color: p.secondary }]}>
+        {subscriberLabel(true)}
+      </Text>
+      <Icon name="chevron-forward" size={13} color={p.secondary} />
+    </View>
+  </Pressable> : relationRetry)
+  const relationRow = !site && (relationUsers.length > 0 || !!relations.error) && <View pointerEvents="box-none" style={styles.userRelations}>
+    <Pressable accessibilityRole="button" onPress={openRelations}
       style={({ pressed }) => [styles.relationHeading, pressed && styles.pressed]}>
       <Text style={{ fontSize: 13, color: p.dark ? p.secondary : '#555' }}>{t('TA 的关注', 'Following')}</Text>
-    </Pressable>}
-    {relationUsers.length > 0 ? <View pointerEvents="box-none" style={[styles.relationAvatars, !site && styles.userRelationAvatars]}>
+    </Pressable>
+    {relationUsers.length > 0 ? <View pointerEvents="box-none" style={[styles.relationAvatars, styles.userRelationAvatars]}>
       {relationUsers.map((item, index) => <Pressable key={item.userId} accessibilityRole="button" accessibilityLabel={item.username}
         onPress={() => router.push({ pathname: '/user/[id]', params: { id: String(item.userId) } })}
         style={({ pressed }) => [styles.relationTarget, index > 0 && styles.relationOverlap, pressed && styles.pressed]}>
@@ -420,16 +478,12 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
           <Avatar uri={item.avatar} name={item.username} size={30} userId={item.userId} />
         </View>
       </Pressable>)}
-      {!site && moreRelations > 0 && <Pressable accessibilityRole="button" accessibilityLabel={t('查看全部', 'See all')} onPress={openRelations}
+      {moreRelations > 0 && <Pressable accessibilityRole="button" accessibilityLabel={t('查看全部', 'See all')} onPress={openRelations}
         style={({ pressed }) => [styles.relationAvatar, styles.moreRelations, { backgroundColor: p.raised, borderColor: p.background },
           pressed && styles.pressed]}>
         <Text style={{ fontSize: 12, color: p.secondary }}>+{locale === 'en' ? formatNumber(moreRelations) : moreRelations}</Text>
       </Pressable>}
-    </View> : <Pressable accessibilityRole="button" onPress={() => void relations.reload()}
-      style={({ pressed }) => [pressed && styles.pressed]}>
-      <Text style={{ fontSize: 12, color: p.dark ? p.tertiary : '#999' }}>{t('加载失败，点击重试', 'Couldn’t load. Tap to retry.')}</Text>
-    </Pressable>}
-    {site && relationUsers.length > 0 && <Text style={[styles.siteRelationHeading, { color: p.secondary }]}>{t('TA 们也订阅了', 'Other subscribers also follow')}</Text>}
+    </View> : relationRetry}
   </View>
   const followLabel = site ? (value?.hasFollow ? t('已订阅', 'Subscribed') : t('订阅', 'Subscribe'))
       : (value?.hasFollow ? t('已关注', 'Following') : t('关注', 'Follow'))
@@ -459,23 +513,26 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     <Text style={[styles.blockedText, { color: p.dark ? p.tertiary : '#999' }]}>{t('你已经拉黑对方，无法查看TA的内容', 'You’ve blocked this user. Their posts are hidden.')}</Text>
   </View> : value ? <View pointerEvents={showTabs ? 'box-none' : 'auto'}>
     {site ? <>
-      <View style={[styles.siteHeader, { paddingTop: top + 54, borderColor: p.border,
-        backgroundColor: p.atmosphere?.join }]}>
-        <ProfileAtmosphere palette={p} style={{ top: top + backButtonSize }} />
+      <View onLayout={({ nativeEvent }) => { siteHeaderHeight.current = nativeEvent.layout.height }} style={[styles.siteHeader, { paddingTop: top + 54 }]}>
+        <SiteProfileAtmosphere palette={p} />
         <View style={styles.siteRow}>
-          <Pressable accessibilityRole={siteUrl ? 'link' : undefined} accessibilityLabel={siteUrl ? value.username : undefined}
+          <Pressable testID="profile-site-logo" accessibilityRole={siteUrl ? 'link' : undefined} accessibilityLabel={siteUrl ? value.username : undefined}
             disabled={!siteUrl} onPress={() => openUrl(siteUrl, locale)}
             style={({ pressed }) => [styles.siteAvatar, pressed && styles.pressed]}>
-            <Avatar size={48} uri={value.avatar} name={value.username} userId={value.userId} local={profile.localAvatar} />
+            <SiteLogo uri={value.avatar} name={value.username} local={profile.localAvatar} />
           </Pressable>
           <View style={styles.siteIdentity}>
             <Text accessibilityRole={siteUrl ? 'link' : undefined}
               style={[styles.name, siteUrl && { textDecorationLine: 'underline', textDecorationColor: p.dark ? '#ffffffb8' : '#111111b8' }]}
               onPress={siteUrl ? () => openUrl(siteUrl, locale) : undefined}>{value.username}</Text>
-            {!!(value.rss?.[0] || siteUrl) && <Pressable accessibilityRole="link" onPress={() => openUrl(value.rss?.[0] || siteUrl, locale)}
+            {!!(value.rss?.[0] || siteUrl) && <Pressable testID="profile-rss-link" accessibilityRole="link" onPress={() => {
+              if (profile.fromCache && value.rss?.length) {
+                siteList.current?.scrollToOffset({ offset: Math.max(0, siteHeaderHeight.current - top - backButtonSize), animated: true })
+              } else openUrl(value.rss?.[0] || siteUrl, locale)
+            }}
               style={({ pressed }) => [styles.siteLink, pressed && styles.pressed]}>
-              {!!value.rss?.[0] && <Text style={{ color: p.green, fontSize: 13, lineHeight: 18 }}>rss:</Text>}
-              <Text numberOfLines={1} style={{ color: p.green, fontSize: 13, lineHeight: 18, flexShrink: 1 }}>
+              {!!value.rss?.[0] && <Text style={{ color: p.link, fontSize: 13, lineHeight: 18 }}>rss:</Text>}
+              <Text numberOfLines={1} style={{ color: p.link, fontSize: 13, lineHeight: 18, flexShrink: 1 }}>
                 {value.rss?.[0] ? value.rss[0].replace(/^https?:\/\//i, '') : value.urlKey}
               </Text>
             </Pressable>}
@@ -505,7 +562,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
               {t(`${value.ratingCount} 人评分`, `${formatNumber(value.ratingCount ?? 0)} ratings`)}
             </Text>}
           </View>}
-          {relationRow}
+          {siteRelations}
         </View>
       </View>
       <View style={styles.siteArticleSpacing} />
@@ -621,7 +678,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
             return <View key={page.id} collapsable={false} accessibilityElementsHidden={!selected}
               importantForAccessibility={selected ? 'auto' : 'no-hide-descendants'}
               style={[styles.pagerPage, { width }]}>
-              <ProfileActivityList tab={page} store={activityStore} active={selected && focused} prepare={selected}
+              <ProfileActivityList tab={page} store={activityStore} own={own} active={selected && focused} prepare={selected}
                 {...bindings[index]} onScrollHostChange={ProfileEdge ? reportScrollHosts[index] : undefined}
                 onScroll={selected ? pullRefresh.onScroll : undefined}
                 onScrollBeginDrag={selected && pullRefresh.custom ? pullRefresh.onScrollBeginDrag : undefined}
@@ -645,7 +702,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
             {header}
           </View>
         </Animated.View>
-      </> : <ProfileActivityList tab={tab} store={activityStore} active={focused} prepare={!isBlocked && !!userId}
+      </> : <ProfileActivityList tab={tab} store={activityStore} own={own} active={focused} listRef={bindSiteList} offlinePosts={profile.fromCache} prepare={!isBlocked && !!userId}
         onScroll={onScroll} header={header} paddingBottom={bottom}
         onScrollHostChange={SiteEdge ? setSiteScrollHost : undefined}
         fallbackPosts={tab.id === 'posts' ? value?.submitList : undefined} disabled={isBlocked || !value}
@@ -679,6 +736,17 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
       <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>
     </View>}
   </Page></PaletteProvider>
+}
+
+function SiteLogo({ uri, name, local }: { uri?: string; name?: string; local: boolean }) {
+  const p = usePalette()
+  const url = useOfflineImage(local ? uri : webUrl(uri))
+  const [failedUrl, setFailedUrl] = useState<string>()
+  if (url && url !== failedUrl) return <Image accessible={false} source={url} style={styles.siteLogo} contentFit="contain"
+    recyclingKey={url} cachePolicy="memory-disk" onError={() => setFailedUrl(url)} />
+  return <View style={[styles.siteLogo, styles.siteLogoFallback, { backgroundColor: p.raised }]}>
+    <Text maxFontSizeMultiplier={1} style={styles.siteLogoInitial}>{Array.from(name?.trim() || '')[0] || '•'}</Text>
+  </View>
 }
 
 const ProfileTabs = memo(function ProfileTabs({ tabs, selection, underline, onSelect, width, pinned, nativeLabels, edgeTail }: {
@@ -778,9 +846,12 @@ const styles = StyleSheet.create({
     fontSize: 14, lineHeight: 20, overflow: 'hidden' },
   pressed: { opacity: 0.72 },
   pushed: { opacity: 0.9, transform: [{ scale: 0.96 }] },
-  siteHeader: { paddingHorizontal: 16, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  siteHeader: { paddingHorizontal: siteHeaderHorizontalPadding, paddingBottom: 12 },
   siteRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  siteAvatar: { width: 48, height: 48, borderRadius: 24 },
+  siteAvatar: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  siteLogo: { width: 46, height: 46, borderRadius: 11, borderCurve: 'continuous' },
+  siteLogoFallback: { alignItems: 'center', justifyContent: 'center' },
+  siteLogoInitial: { fontSize: 21, fontWeight: '600' },
   siteIdentity: { flex: 1, minWidth: 0, gap: 4 },
   siteLink: { flexDirection: 'row', alignItems: 'center', gap: 4, minWidth: 0 },
   siteBottom: { marginTop: 10, gap: 8 },
@@ -829,9 +900,11 @@ const styles = StyleSheet.create({
   tagSymbol: { fontSize: 12, fontWeight: '600' },
   tagText: { fontSize: 12, fontWeight: '500', flexShrink: 1 },
   userRelations: { paddingTop: 4, paddingBottom: 12 },
-  siteRelations: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
+  siteRelations: { minHeight: 44, gap: 5, paddingVertical: 3 },
+  siteRelationAvatars: { flexDirection: 'row', flexWrap: 'nowrap', gap: siteSubscriberAvatarGap },
+  siteRelationCaption: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   relationHeading: { minHeight: 28, justifyContent: 'center' },
-  siteRelationHeading: { fontSize: 13, lineHeight: 20, flex: 1, minWidth: 0 },
+  siteRelationHeading: { fontSize: 13, lineHeight: 18, flexShrink: 1, minWidth: 0 },
   relationAvatars: { flexDirection: 'row', alignItems: 'center' },
   userRelationAvatars: { paddingTop: 4 },
   relationTarget: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },

@@ -1,7 +1,8 @@
 import { Image } from 'expo-image'
-import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ApiError, api, webUrl, type User } from './api'
-import { useResource } from './resource'
+import { offlineProfile, isReadingDenial, withReadingTimeout } from '../learning/offline-library'
+import { isOfflineReadingSupported, openReadingStore } from '../learning/store'
 
 export type ProfileDetails = User & { bgImage?: string }
 type SavedFields = Partial<Pick<ProfileDetails, 'username' | 'description' | 'avatar' | 'bgImage'>>
@@ -132,8 +133,48 @@ export function applySavedProfile(id: number, saved: SavedFields) {
   void reloadOwn(id)
 }
 
-export function useProfileResource<T extends ProfileDetails>(id: number | undefined, own: boolean) {
-  const other = useResource<T>(id && !own ? '/profile?userId=' + id : null)
+function usePublicProfile<T extends ProfileDetails>(id: number | undefined, viewerId?: number) {
+  const [state, setState] = useState<{ id: number; viewerId?: number; value?: T; fromCache?: boolean; error?: unknown }>()
+  const request = useRef<AbortController | null>(null)
+  const reload = useCallback(async () => {
+    if (!id) return
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    const { signal } = controller
+    const cached = await offlineProfile(id, viewerId).catch(() => undefined)
+    if (signal.aborted) return
+    if (cached) setState((previous) => previous?.id === id && previous.viewerId === viewerId && previous.value
+      ? previous : { id, viewerId, value: cached as unknown as T, fromCache: true })
+    try {
+      const value = await withReadingTimeout(signal, (signal) => api<T>('/profile', { params: { userId: id }, signal }))
+      if (signal.aborted) return
+      if (value?.userId !== id) throw new ApiError(404, '用户不存在')
+      setState({ id, viewerId, value })
+    } catch (error) {
+      if (signal.aborted) return
+      if (isReadingDenial(error) && isOfflineReadingSupported) {
+        void openReadingStore().then((db) => {
+          if (!signal.aborted) db.saveOfflineResource('profile:' + id, null, viewerId)
+        }).catch(() => {})
+      }
+      if (!cached || isReadingDenial(error)) setState({ id, viewerId, error })
+      else setState({ id, viewerId, value: cached as unknown as T, fromCache: true })
+    }
+  }, [id, viewerId])
+  useEffect(() => {
+    void reload()
+    return () => request.current?.abort()
+  }, [reload])
+  const setValue = useCallback((value: T) => {
+    if (id) setState((previous) => ({ ...previous, id, viewerId, value }))
+  }, [id, viewerId])
+  const current = state?.id === id && state?.viewerId === viewerId ? state : undefined
+  return { ...current, loading: !!id && !current, reload, setValue }
+}
+
+export function useProfileResource<T extends ProfileDetails>(id: number | undefined, own: boolean, accountId?: number) {
+  const other = usePublicProfile<T>(own ? undefined : id, accountId)
   const setOther = other.setValue
   const getSnapshot = useCallback(() => own && id === viewerId ? snapshot : initial, [id, own])
   const current = useSyncExternalStore(subscribe, getSnapshot, () => initial)
@@ -152,6 +193,6 @@ export function useProfileResource<T extends ProfileDetails>(id: number | undefi
     serverValue = next
     publish(snapshot.loading, snapshot.error)
   }, [id, own, setOther])
-  return own ? { ...current, value: current.value as T | undefined, reload, setValue }
+  return own ? { ...current, value: current.value as T | undefined, reload, setValue, fromCache: false }
     : { ...other, setValue, localAvatar: false, localCover: false }
 }

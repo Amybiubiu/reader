@@ -1,6 +1,9 @@
+import { updateConfirmedActions } from './article-actions'
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import { Platform } from 'react-native'
-import { ApiError, api, type Article, type Detail } from '../lib/api'
+import { ApiError, api, type Detail } from '../lib/api'
+import { cacheOfflineImages } from './offline-media'
+import { detailImages, isReadingDenial, offlineArticle, withReadingTimeout } from './offline-library'
 import type { ReadingStore } from './reading-types'
 import { isOfflineReadingSupported, openReadingStore } from './store'
 
@@ -10,18 +13,15 @@ type DetailState = { scope: PostScope; value?: Detail; error: unknown; loading: 
 const activeCacheWrites = new Map<string, symbol>()
 
 const remoteArticleId = (id: number) => Number.isSafeInteger(id) && id > 0
-const preventsOfflineReading = (error: unknown) =>
-  error instanceof ApiError && [401, 403, 404, 410, 451].includes(error.status)
-
 function cachedStore() {
   return isOfflineReadingSupported ? openReadingStore().catch(() => undefined) : Promise.resolve(undefined)
 }
 
 async function requestPost(scope: PostScope, signal?: AbortSignal) {
-  const result = await api<Detail>('/article/' + scope.id, {
+  const result = await withReadingTimeout(signal, (signal) => api<Detail>('/article/' + scope.id, {
     params: { platform: Platform.OS === 'ios' ? 'ios' : 'web', recommId: scope.recommId },
     signal,
-  })
+  }))
   if (Number(result?.article?.articleId) !== scope.id) throw new ApiError(502, 'Invalid article response')
   return result
 }
@@ -32,6 +32,7 @@ function storePost(store: ReadingStore | undefined, detail: Detail, viewerId?: n
       store?.removePost(detail.article.articleId, viewerId)
     } else {
       store?.savePost(detail, viewerId)
+      if (store) void cacheOfflineImages(detailImages(detail)).catch(() => {})
     }
   } catch {
     // A cache write failure should not discard a valid response.
@@ -55,35 +56,19 @@ async function requestAndCachePost(scope: PostScope, store: ReadingStore | undef
   activeCacheWrites.set(key, write)
   const canWrite = () => !signal?.aborted && activeCacheWrites.get(key) === write
   try {
+    const requestedAt = Date.now()
     const detail = await requestPost(scope, signal)
-    if (canWrite()) storePost(store, detail, scope.viewerId)
+    if (canWrite()) {
+      storePost(store, detail, scope.viewerId)
+      void updateConfirmedActions(scope.viewerId, detail.article, requestedAt).catch(() => {})
+    }
     return detail
   } catch (error) {
-    if (canWrite() && preventsOfflineReading(error)) forgetPost(store, scope)
+    if (canWrite() && isReadingDenial(error)) forgetPost(store, scope)
     throw error
   } finally {
     if (activeCacheWrites.get(key) === write) activeCacheWrites.delete(key)
   }
-}
-
-export async function cacheFeedPosts(articles: Article[], viewerId?: number, recommId?: string, signal?: AbortSignal) {
-  if (signal?.aborted) return
-  const store = await cachedStore()
-  if (!store || signal?.aborted) return
-
-  const ids = [...new Set(articles.filter(({ articleId, mod }) =>
-    remoteArticleId(articleId) && mod !== 'pending' && mod !== 'rejected').map(({ articleId }) => articleId))]
-  const parallelRequests = 3
-  let next = 0
-
-  async function download() {
-    while (next < ids.length && !signal?.aborted) {
-      const scope = { id: ids[next++], viewerId, recommId }
-      await requestAndCachePost(scope, store, signal).catch(() => {})
-    }
-  }
-
-  await Promise.all(Array.from({ length: Math.min(parallelRequests, ids.length) }, download))
 }
 
 export function usePostDetail(id: number, viewerId: number | undefined, viewerReady: boolean, recommId?: string) {
@@ -109,22 +94,28 @@ export function usePostDetail(id: number, viewerId: number | undefined, viewerRe
       if (signal.aborted) return
       if (preferCache || localOnly) {
         let value: Detail | null | undefined
-        try { value = store?.getPost(scope.id, scope.viewerId) } catch {}
+        try {
+          const cached = store?.getPost(scope.id, scope.viewerId)
+          if (store && cached) value = offlineArticle(store, cached, scope.viewerId)
+        } catch {}
         if (value || localOnly) {
           setState({ scope, value: value ?? undefined, loading: false, error: null, fromCache: !!value })
-          return
+          if (localOnly) return
         }
       }
-      if (!viewerReady) return
+      if (!viewerReady) {
+        setState((previous) => previous?.scope === scope ? { ...previous, loading: false } : previous)
+        return
+      }
       try {
         const value = await requestAndCachePost(scope, store, signal)
         if (signal.aborted) return
         setState({ scope, value, loading: false, error: null, fromCache: false })
       } catch (error) {
         if (signal.aborted) return
-        const denied = preventsOfflineReading(error)
+        const denied = isReadingDenial(error)
         setState((previous) => ({
-          scope, loading: false, error,
+          scope, loading: false, error: !denied && previous?.scope === scope && previous.value ? null : error,
           value: !denied && previous?.scope === scope ? previous.value : undefined,
           fromCache: !denied && previous?.scope === scope && previous.fromCache,
         }))

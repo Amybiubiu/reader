@@ -82,7 +82,7 @@ function AppNavigation() {
         <Stack.Screen name="reader-appearance" options={{
           headerShown: false,
           presentation: Platform.OS === 'web' ? 'modal' : 'formSheet',
-          sheetAllowedDetents: [0.41, 0.88],
+          sheetAllowedDetents: [0.53, 0.88],
           sheetGrabberVisible: true,
           contentStyle: { backgroundColor: Platform.OS === 'ios' ? 'transparent' : p.background },
         }} />

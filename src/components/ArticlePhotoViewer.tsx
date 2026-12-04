@@ -1,3 +1,4 @@
+import { useOfflineImage } from '../learning/offline-media'
 import { Image } from 'expo-image'
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useRef, useState } from 'react'
@@ -63,7 +64,8 @@ function PhotoPage({ uri, width, active, onZoom }: {
   const [failed, setFailed] = useState(false)
   const zoomed = useRef(false)
   useEffect(() => { zoomed.current = false }, [active])
-  const image = <Image source={uri} accessible={active} accessibilityRole="image" accessibilityLabel={t('原尺寸图片', 'Full-size image')}
+  const localImage = useOfflineImage(uri)
+  const image = <Image source={localImage} accessible={active} accessibilityRole="image" accessibilityLabel={t('原尺寸图片', 'Full-size image')}
     contentFit="contain" allowDownscaling={!active} cachePolicy="disk" style={{ width, height }} onError={() => setFailed(true)} />
 
   return <View style={{ width }} accessibilityElementsHidden={!active}

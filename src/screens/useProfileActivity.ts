@@ -1,3 +1,6 @@
+import { reconcileArticleMembership } from '../learning/article-actions'
+import { isOfflineReadingSupported, openReadingStore } from '../learning/store'
+import { isReadingDenial, withReadingTimeout } from '../learning/offline-library'
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { api, type Article, type Comment } from '../lib/api'
 
@@ -32,7 +35,7 @@ export function profileItemKey(item: ProfileItem) {
   return 'article-' + ('article' in item ? item.article.articleId : item.articleId)
 }
 
-function createActivityStore({ userId, own, folderId }: ActivityScope) {
+function createActivityStore({ userId, viewerId, own, folderId }: ActivityScope) {
   const pages = new Map<TabId, ActivityPage>()
   const requests = new Map<TabId, { controller: AbortController; previous?: ActivityPage }>()
   const subscribers = new Map<TabId, Set<() => void>>()
@@ -61,29 +64,54 @@ function createActivityStore({ userId, own, folderId }: ActivityScope) {
     if (!userId || (!reset && requests.has(id))) return
     const running = requests.get(id)
     const previous = running ? running.previous : pages.get(id)
-    const current = previous ?? emptyPage
+    let current = previous ?? emptyPage
     if (!reset && !current.hasMore) return
     running?.controller.abort()
     const controller = new AbortController()
     requests.set(id, { controller, previous })
     const page = reset ? 1 : current.page + 1
     update(id, { ...current, loading: true, refreshing: reset && !!current.rows?.length, error: undefined, failedReset: undefined })
+    const persist = own && viewerId != null && !folderId && (id === 'saved' || id === 'liked') && isOfflineReadingSupported
+    const store = persist ? await openReadingStore().catch(() => undefined) : undefined
+    const storageKey = 'activity:' + id
+    if (controller.signal.aborted) return
+    if (store && page === 1 && !current.rows) {
+      const rows = store.readOfflineResource<ProfileItem[]>(storageKey, viewerId)
+      if (rows?.length) {
+        current = { ...current, rows }
+        update(id, { ...current, loading: true })
+      }
+    }
     try {
       const endpoint = id === 'saved' && !own ? '/users/' + userId + '/bookmarks' : target.endpoint
-      const result = await api<ProfileItem[]>(endpoint, {
+      const requestedAt = Date.now()
+      const result = await withReadingTimeout(controller.signal, (signal) => api<ProfileItem[]>(endpoint, {
         params: { pageNo: page, pageSize, folderId, userId: id === 'saved' ? undefined : userId },
-        signal: controller.signal,
-      })
+        signal,
+      }))
       if (controller.signal.aborted) return
       const incoming = Array.isArray(result) ? result : []
       const existing = reset ? [] : current.rows ?? []
       const merged = new Map<string, ProfileItem>()
       for (const item of existing) merged.set(profileItemKey(item), item)
       for (const item of incoming) merged.set(profileItemKey(item), item)
+      if (store) {
+        store.saveOfflineResource(storageKey, [...merged.values()].slice(0, 100), viewerId)
+        const ids = new Set(incoming.flatMap((item) => 'comment' in item ? []
+          : [('article' in item ? item.article : item).articleId]))
+        void reconcileArticleMembership(viewerId, id === 'liked' ? 'vote' : 'bookmark', ids,
+          page === 1 && incoming.length < pageSize, requestedAt).catch(() => {})
+      }
       update(id, { rows: [...merged.values()], page, hasMore: incoming.length >= pageSize && merged.size > existing.length,
         loading: false, refreshing: false })
     } catch (error) {
-      if (!controller.signal.aborted) update(id, { ...current, loading: false, refreshing: false, error, failedReset: reset })
+      if (!controller.signal.aborted) {
+        if (store && isReadingDenial(error)) {
+          store.saveOfflineResource(storageKey, null, viewerId)
+          current = emptyPage
+        }
+        update(id, { ...current, loading: false, refreshing: false, error, failedReset: reset })
+      }
     } finally {
       if (requests.get(id)?.controller === controller) requests.delete(id)
     }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Article } from '../lib/api'
+import { offlineFeed } from './offline-library'
 import { articles } from './articles'
 import { postReadingId, type PostFeed } from './post-reading'
 import type { ReadingLocation, ReadingProgress, ReadingStore } from './reading-types'
@@ -12,15 +13,18 @@ const afterBody = -2
 type Neighbor = Pick<Article, 'articleId' | 'title'>
 type PostReadingData = { articleId: number; store: ReadingStore; progress: ReadingProgress | null; feed?: PostFeed; previous?: Neighbor; next?: Neighbor }
 
-function findPostNeighbors(store: ReadingStore, articleId: number, viewerId?: number, feed?: PostFeed) {
+async function findPostNeighbors(store: ReadingStore, articleId: number, viewerId?: number, feed?: PostFeed, fromCache?: boolean) {
   for (const name of feed ? [feed] : postFeeds) {
-    const items = store.getFeed(name, viewerId)?.items ?? []
-    const index = items.findIndex((item) => item.articleId === articleId)
-    if (index >= 0) return { feed: name, previous: items[index - 1], next: items[index + 1] }
+    const online = store.getFeed(name, viewerId)?.items ?? []
+    const cached = name === 'today' || name === 'discover' ? await offlineFeed(name, viewerId) : []
+    for (const items of fromCache ? [cached, online.filter(({ articleId }) => !!store.getPost(articleId, viewerId))] : [online, cached]) {
+      const index = items.findIndex((item) => item.articleId === articleId)
+      if (index >= 0) return { feed: name, previous: items[index - 1], next: items[index + 1] }
+    }
   }
 }
 
-export function usePostReadingData(articleId: number | undefined, title: string | undefined, viewerId: number | undefined, feed?: PostFeed) {
+export function usePostReadingData(articleId: number | undefined, title: string | undefined, viewerId: number | undefined, feed?: PostFeed, fromCache?: boolean) {
   const [result, setResult] = useState<{
     scope: string; data?: PostReadingData; failed?: boolean
   }>()
@@ -29,10 +33,11 @@ export function usePostReadingData(articleId: number | undefined, title: string 
   useEffect(() => {
     if (!isOfflineReadingSupported || articleId == null) return
     let active = true
-    void openReadingStore().then((store) => {
+    void openReadingStore().then(async (store) => {
       if (!active) return
       store.registerPost({ articleId, title })
-      const neighbors = findPostNeighbors(store, articleId, viewerId, feed)
+      const neighbors = await findPostNeighbors(store, articleId, viewerId, feed, fromCache)
+      if (!active) return
       const progress = store.getProgress(postReadingId(articleId))
       setResult((previous) => ({
         scope,
@@ -42,7 +47,7 @@ export function usePostReadingData(articleId: number | undefined, title: string 
       if (active) setResult({ scope, failed: true })
     })
     return () => { active = false }
-  }, [articleId, feed, retry, scope, title, viewerId])
+  }, [articleId, feed, fromCache, retry, scope, title, viewerId])
   return {
     data: result?.scope === scope ? result?.data : undefined,
     failed: result?.scope === scope && result?.failed === true,

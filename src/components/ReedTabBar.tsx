@@ -7,12 +7,15 @@ import { useI18n } from '../lib/i18n'
 import { usePalette, useSession } from '../lib/state'
 import { ReedGlyph, type ReedGlyphName } from './ReedGlyph'
 
-const icons: Record<string, { idle: ReedGlyphName; active: ReedGlyphName; legacySymbol: string }> = {
-  index: { idle: 'home', active: 'home-active', legacySymbol: 'house' },
-  'for-you': { idle: 'for-you', active: 'for-you-active', legacySymbol: 'star' },
-  messages: { idle: 'notifications', active: 'notifications-active', legacySymbol: 'bell' },
+const icons: Record<string, { idle: ReedGlyphName; active: ReedGlyphName; legacySymbol: string; inkHeight: number }> = {
+  index: { idle: 'home', active: 'home-active', legacySymbol: 'house', inkHeight: 55 },
+  'for-you': { idle: 'for-you', active: 'for-you-active', legacySymbol: 'star', inkHeight: 60 },
+  messages: { idle: 'notifications', active: 'notifications-active', legacySymbol: 'bell', inkHeight: 54 },
 }
 
+// Kubai uses a 72-pixel canvas for each icon, with different amounts of transparent padding.
+const publishGlyphSize = 24
+const publishGlyphInkHeight = 54
 const barHeight = 44
 const nativeBarHostHeight = 82
 const materialModule = Platform.OS === 'ios'
@@ -84,12 +87,13 @@ export function ReedTabBar({ state, descriptors, navigation }: BottomTabBarProps
         onPress={() => selectTab(route.name)}
         onLongPress={() => navigation.emit({ type: 'tabLongPress', target: route.key })}
         style={({ pressed }) => [styles.item, active && { backgroundColor: p.raised }, pressed && styles.pressed]}>
-        <ReedGlyph name={active ? symbol.active : symbol.idle} size={24} color={ink} />
+        <ReedGlyph name={active ? symbol.active : symbol.idle}
+          size={publishGlyphSize * publishGlyphInkHeight / symbol.inkHeight} color={ink} />
       </Pressable>
     })}
     <Pressable accessibilityRole="button" accessibilityLabel={publishTitle} testID="reader-publish" onPress={publish}
       style={({ pressed }) => [styles.publish, pressed && styles.pressed]}>
-      <ReedGlyph name="add" size={24} color={p.foreground} />
+      <ReedGlyph name="add" size={publishGlyphSize} color={p.foreground} />
     </Pressable>
   </View>
 }

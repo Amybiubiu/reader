@@ -69,12 +69,31 @@ export type VocabularySentence = Omit<NewVocabularySentence, 'term'> & {
   terms: VocabularyTerm[]
 }
 
+export type OfflineArticleAction = {
+  article: Article
+  recommId?: string
+  pending: boolean
+  updatedAt: number
+} & ({ kind: 'vote'; value: 'like' | 'dislike' | 'none' } | { kind: 'bookmark'; value: boolean })
+
+export type OfflinePostState = Pick<Article, 'liked' | 'disliked' | 'bookmarked' | 'likeCnt'> & {
+  readable: boolean
+}
+
 export type ReadingStore = {
   getFeed(feed: PostFeed, viewerId?: number): FeedSnapshot | null
   saveFeed(feed: PostFeed, viewerId: number | undefined, snapshot: FeedSnapshot): void
   getPost(id: number, viewerId?: number): Detail | null
+  getOfflinePostStates(ids: readonly number[], viewerId?: number): Map<number, OfflinePostState>
+  getUnavailableOfflineSources(viewerId?: number): Set<number>
   savePost(detail: Detail, viewerId?: number): void
+  savePublicPost(detail: Detail): void
   removePost(id: number, viewerId?: number): void
+  readOfflineResource<T>(key: string, viewerId?: number): T | null | undefined
+  saveOfflineResource(key: string, value: unknown, viewerId?: number): void
+  getArticleActions(viewerId: number): OfflineArticleAction[]
+  saveArticleAction(viewerId: number, action: OfflineArticleAction): void
+  removeArticleAction(viewerId: number, articleId: number, kind: OfflineArticleAction['kind']): void
   registerPost(article: Article): void
   getProgress(id: string): ReadingProgress | null
   listWords(): VocabularyWord[]

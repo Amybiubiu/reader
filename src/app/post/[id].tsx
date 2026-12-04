@@ -1,3 +1,6 @@
+import { applyArticleActions, hasPendingBookmark, queueArticleAction, useArticleActions } from '../../learning/article-actions'
+import { isOfflineReadingSupported } from '../../learning/store'
+import { useOfflineArticleHtml } from '../../learning/offline-media'
 import { useIsFocused, usePreventRemove } from '@react-navigation/native'
 import * as Clipboard from 'expo-clipboard'
 import { randomUUID } from 'expo-crypto'
@@ -45,7 +48,7 @@ import { preloadableArticleUrl } from '../../lib/article-browser'
 import { isArticleSocialSource } from '../../lib/article-media'
 import { readArticlePreview } from '../../lib/article-preview'
 import { useI18n } from '../../lib/i18n'
-import { readingFontStyle, readingMetrics, readingSizes, readingTextStyle, useReadingPreferences, useReadingSerifFallback,
+import { readingFontStyle, readingMetrics, readingSizes, readingTextStyle, useReadingPreferences, useReadingSerifFonts,
   type ReadingPreferences } from '../../lib/reading-preferences'
 import { formatReadingHtml, formatReadingSentences } from '../../lib/reading-sentences'
 import { useAllowTextScaling, usePalette, useSession } from '../../lib/state'
@@ -226,7 +229,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const inaccessible = status === 401 || status === 403 || status === 451
   const resolved = !missing && !inaccessible && Number(detail.value?.article?.articleId) === numericId ? detail.value : undefined
   const pending = detail.loading && !resolved && !missing && !inaccessible
-  const available = resolved?.article
+  const actionState = useArticleActions(viewerId)
+  const available = resolved?.article && applyArticleActions(resolved.article, actionState)
   const rejected = available?.mod === 'rejected'
   const article = rejected ? undefined : available
   const footerInset = !localOnly && (article || pending) ? footerHeight : 0
@@ -298,7 +302,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     if (!edition) return originalBody
     return editionHtml ? prepareArticleBody(editionHtml, sourceUrl || origin, inlineImages && showingTranslation) : emptyBody
   }, [edition, editionHtml, sourceUrl, inlineImages, originalBody, showingTranslation])
-  const bodyHtml = useMemo(() => preferences.sentences === 'sentence' ? formatReadingHtml(body.html) : body.html, [body.html, preferences.sentences])
+  const formattedBodyHtml = useMemo(() => preferences.sentences === 'sentence' ? formatReadingHtml(body.html) : body.html, [body.html, preferences.sentences])
+  const bodyHtml = useOfflineArticleHtml(formattedBodyHtml, body.images)
   const summaryLoading = englishUI && summarizing && !showingSummary
   const hasBody = !awaitingEdition && !summaryLoading && (isPlainText || !!body.html)
   const usesReaderView = Platform.OS === 'ios' || Platform.OS === 'android'
@@ -307,15 +312,16 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const bodyKey = hasBody && usesReaderView ? id + ':' + (showingSummary ? 'summary' : showingTranslation ? 'translated' : 'original') : ''
   const size = readingSizes[fontSize]
   const readingEdition = showingSummary ? 'summary' : showingTranslation ? 'translated' : 'original'
-  const readerFontStyle = readingFontStyle(preferences, theme?.fontFamily)
+  const defaultFont = englishArticle || theme?.fontFamily === 'serif' ? 'serif' : 'system'
+  const readerFontStyle = readingFontStyle(preferences, defaultFont)
   const articleLanguage = language === 'chinese' ? 'zh-CN' : language === 'english' ? 'en' : language
   const readerLanguage = showingSummary ? extractiveSummary ? 'en' : chineseSummary || !englishUI ? 'zh-CN' : articleLanguage
     : showingTranslation ? 'zh-CN' : articleLanguage
-  const readingTypography = `${size}:${readerFontStyle}`
-  const fallbackSerifLoaded = useReadingSerifFallback(readerFontStyle === 'serif'
-    && /\p{Script=Han}/u.test(content ?? bodyHtml))
-  const fallbackTypeface = readingTextStyle(readerFontStyle, readerLanguage, fallbackSerifLoaded)
+  const containsHan = useMemo(() => /\p{Script=Han}/u.test(content ?? bodyHtml), [bodyHtml, content])
+  const serifFonts = useReadingSerifFonts(hasBody && readerFontStyle === 'serif', containsHan)
+  const fallbackTypeface = readingTextStyle(readerFontStyle, readerLanguage, serifFonts)
   const { lineHeight, paragraphSpacing, margin } = readingMetrics(preferences, size, theme)
+  const readingTypography = `${size}:${readerFontStyle}:${lineHeight}:${paragraphSpacing}`
   const readerWidth = Math.min(width, 768)
   const centeredInset = (width - readerWidth) / 2
   const marginLeft = Math.max(margin, left - centeredInset + 8)
@@ -340,7 +346,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const { visible: browserVisible, close: closeBrowser } = browserSheet
   const immersive = browserVisible && browserSheet.stop === 'minimized'
   const focused = useIsFocused()
-  const reading = usePostReadingData(articleId, article?.title, viewerId, feed)
+  const reading = usePostReadingData(articleId, article?.title, viewerId, feed, fromCache)
   const store = reading.data?.store
   useFocusEffect(useCallback(() => {
     if (store) {
@@ -721,6 +727,11 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
 
   function reactLike(liked: boolean) {
     if (localOnly || !resolved || !article || !!article.liked === liked || busy || reactionPending.current || !requireUser()) return false
+    if (isOfflineReadingSupported && viewerId) {
+      void queueArticleAction(viewerId, article, { kind: 'vote', value: liked ? 'like' : 'none' }, recommId)
+        .catch((error) => { if (activeViewer.current === viewerId) Alert.alert(message(error, locale)) })
+      return true
+    }
     const reaction = new AbortController()
     reactionPending.current = reaction
     setBusy(true)
@@ -790,6 +801,17 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
 
   async function bookmark() {
     if (localOnly || !article || busy || bookmarkPending.current || !requireUser()) return
+    if (isOfflineReadingSupported && viewerId) {
+      const bookmarked = !article.bookmarked
+      try {
+        await queueArticleAction(viewerId, article, { kind: 'bookmark', value: bookmarked }, recommId)
+        if (activeViewer.current === viewerId) setNotice(bookmarked
+          ? { text: t('已收藏', 'Bookmarked'), bookmarkViewerId: viewerId } : '')
+      } catch (error) {
+        if (activeViewer.current === viewerId) Alert.alert(message(error, locale))
+      }
+      return
+    }
     const controller = new AbortController()
     bookmarkPending.current = controller
     setBusy(true)
@@ -918,7 +940,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       belowBody: Math.max(0, offsetInBody - height),
       reflowed: false,
     } : undefined
-    router.push({ pathname: '/reader-appearance', params: theme?.fontFamily === 'serif' ? { authoredFont: 'serif' } : {} })
+    router.push({ pathname: '/reader-appearance', params: { defaultFont } })
   }
 
   function openVocabularySheet(request: ArticleVocabularyRequest) {
@@ -1166,6 +1188,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
 
   const ArticleEdge = glass ? SystemHomeScrollEdge : null
   const canChooseBookmarkFolder = typeof notice !== 'string' && notice.bookmarkViewerId === viewerId && !!article?.bookmarked
+    && !hasPendingBookmark(article.articleId, actionState)
   const noticeText = typeof notice === 'string' ? notice : canChooseBookmarkFolder ? notice.text : ''
   const headerStyle = [styles.top, { paddingTop: top }]
   const header = <View pointerEvents="box-none" style={[styles.headerRow, { paddingLeft: backButtonInset + left, paddingRight: headerRightInset + right }]}>
@@ -1291,13 +1314,13 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
             defaultTextProps={{ allowFontScaling, dynamicTypeRamp: 'body', lineBreakStrategyIOS: 'standard', selectable: true }}
             renderersProps={{ a: { onPress: (_, href) => openInArticleBrowser(href) } }} />
             </View>
-            return usesReaderView ? <View key={bodyKey || id} onLayout={({ nativeEvent: { layout: { y, height } } }) => {
+            return usesReaderView ? <View key={bodyKey || id} testID="article-body-content" onLayout={({ nativeEvent: { layout: { y, height } } }) => {
               setBodyFrame((current) => current?.key === bodyKey && current.y === y && current.height === height
                 ? current : { key: bodyKey, y, height })
             }}>
               <ArticleReaderBody text={isPlainText ? content : undefined}
               richHtml={isPlainText ? undefined : bodyHtml} fallback={fallback}
-              language={readerLanguage}
+              language={readerLanguage} containsHan={containsHan} serifFonts={serifFonts}
               color={titleColor} background={surface} pageColor={p.background} elevatedColor={p.raised}
               borderColor={p.border} secondaryColor={p.secondary} maxImageHeight={height * 0.8} readerFontStyle={readerFontStyle}
               size={size * readerScale} lineHeight={lineHeight * readerScale} paragraphSpacing={paragraphSpacing * readerScale}

@@ -8,7 +8,8 @@ import { hasNativeMenu, NativeMenuButton } from '../components/NativeMenuButton'
 import { ReedGlyph } from '../components/ReedGlyph'
 import { Text, back } from '../components/ui'
 import { useI18n } from '../lib/i18n'
-import { appearancePalette, readingFontStyle, useReadingPreferences, type ReadingFontStyle } from '../lib/reading-preferences'
+import { appearancePalette, readingFontStyle, readingSpacingOptions, useReadingPreferences,
+  type ReadingFontStyle } from '../lib/reading-preferences'
 import { usePalette, useSession } from '../lib/state'
 import { useNativeGlass } from '../lib/useNativeGlass'
 
@@ -19,11 +20,12 @@ export default function ReaderAppearance() {
   const p = usePalette()
   const glass = useNativeGlass()
   const { bottom, left, right } = useSafeAreaInsets()
-  const { authoredFont } = useLocalSearchParams<{ authoredFont?: string }>()
+  const { defaultFont } = useLocalSearchParams<{ defaultFont?: string }>()
   const { fontSize, setFontSize } = useSession()
   const { preferences, setPreference } = useReadingPreferences()
   const currentSize = sizeOrder.indexOf(fontSize)
-  const selectedFont = readingFontStyle(preferences, authoredFont === 'serif' ? 'serif' : undefined)
+  const selectedFont = readingFontStyle(preferences, defaultFont === 'serif' ? 'serif' : undefined)
+  const spacingOptions = readingSpacingOptions(t)
   const fontOptions = [
     { value: 'serif', label: t('衬线体', 'Serif') },
     { value: 'sans', label: t('非衬线体', 'Sans Serif') },
@@ -73,6 +75,10 @@ export default function ReaderAppearance() {
       ]} onSelect={(value) => setPreference('appearance', value)} />
     <AppearanceSelector testID="article-appearance-font" title={t('字体', 'Typeface')} value={selectedFont}
       options={fontOptions} onSelect={(value) => setPreference('fontStyle', value)} />
+    <AppearanceSelector testID="article-appearance-line-spacing" title={t('行距', 'Line Spacing')} value={preferences.lines}
+      options={spacingOptions} onSelect={(value) => setPreference('lines', value)} />
+    <AppearanceSelector testID="article-appearance-paragraph-spacing" title={t('段距', 'Paragraph Spacing')} value={preferences.paragraphs}
+      options={spacingOptions} onSelect={(value) => setPreference('paragraphs', value)} />
   </ScrollView>
 }
 

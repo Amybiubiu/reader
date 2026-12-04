@@ -109,3 +109,19 @@ CREATE TABLE reading_daily_articles (
   PRIMARY KEY (day, article_id)
 );
 `
+
+export const offlineLibrarySchema = `
+CREATE TABLE reading_offline_resource (
+  viewer TEXT NOT NULL,
+  key TEXT NOT NULL,
+  payload TEXT,
+  PRIMARY KEY (viewer, key)
+);
+CREATE TABLE reading_article_action (
+  viewer TEXT NOT NULL,
+  article_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  PRIMARY KEY (viewer, article_id, kind)
+);
+`

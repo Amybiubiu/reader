@@ -120,6 +120,10 @@ export async function clearSession() {
   }
 }
 
+export async function publicApi<T>(path: string, options: Options = {}): Promise<T> {
+  return (await request<T>(path, options, null)).data
+}
+
 export async function api<T>(path: string, options: Options = {}): Promise<T> {
   return (await request<T>(path, options, await token)).data
 }

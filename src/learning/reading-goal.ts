@@ -1,10 +1,14 @@
 import { DomUtils, parseDocument } from 'htmlparser2'
 
-export const dailyArticleGoal = 5
-export const dailyWordGoal = 2000
+export const dailyArticleGoal = 10
+export const dailyWordGoal = 10_000
 
 export type DailyReadingProgress = { articles: number; words: number; checkedIn: boolean }
 export const emptyDailyReading: DailyReadingProgress = { articles: 0, words: 0, checkedIn: false }
+
+export function hasMetDailyReadingGoal({ articles, words }: Pick<DailyReadingProgress, 'articles' | 'words'>) {
+  return articles >= dailyArticleGoal || words >= dailyWordGoal
+}
 
 export function readingDay(timestamp = Date.now()) {
   const date = new Date(timestamp)

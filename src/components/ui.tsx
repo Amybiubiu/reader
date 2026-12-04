@@ -1,3 +1,4 @@
+import { useOfflineImage } from '../learning/offline-media'
 import { Ionicons } from '@expo/vector-icons'
 import { Image } from 'expo-image'
 import { router } from 'expo-router'
@@ -106,7 +107,7 @@ export function Avatar({ uri, name, size = 32, local = false, userId, fallbackFo
 }) {
   const p = usePalette()
   const { t } = useI18n()
-  const url = local ? uri : webUrl(uri)
+  const url = useOfflineImage(local ? uri : webUrl(uri))
   const fallback = userId != null
   const backgroundColor = fallback ? avatarColor(userId) : p.raised
   return <View testID={testID}

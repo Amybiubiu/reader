@@ -15,6 +15,7 @@ struct ReaderTextDocument: Record {
   @Field var language: String = "zh-CN"
   @Field var serif = false
   @Field var fontStyle: String? = nil
+  @Field var latinSerifLoaded = false
   @Field var chineseSerifLoaded = false
   @Field var selectable = true
 }
@@ -32,6 +33,7 @@ public final class ReedReaderTextModule: Module {
     Constant("available") { true }
     Constant("keyboardDockAvailable") { true }
     Constant("supportsReadingFontStyles") { true }
+    Constant("supportsSourceSerif") { true }
     Constant("supportsVocabularySelection") {
       if #available(iOS 16.0, *) { return true }
       return false
@@ -444,8 +446,9 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     let light = document.fontStyle == "sans-light" && traitCollection.accessibilityContrast != .high
       && traitCollection.legibilityWeight != .bold
     let system = UIFont.systemFont(ofSize: fontSize, weight: light ? .light : .regular)
+    let readingSerif = document.latinSerifLoaded ? UIFont(name: "SourceSerif4-Regular", size: fontSize) : nil
     let latin = serif
-      ? system.fontDescriptor.withDesign(.serif).map { UIFont(descriptor: $0, size: fontSize) } ?? system
+      ? readingSerif ?? UIFont(name: "Georgia", size: fontSize) ?? system
       : system
     let locale = document.language.lowercased()
     let region = locale.contains("-hk") || locale.contains("-mo") ? "HK"

@@ -57,14 +57,21 @@ const checkLocation = `            let location = context.location
             // Check each optional bound independently`
 const directionCheck = `            if rect.horizontalOnly == true {
               let velocity = context.velocity
+              let inward = rect.minX == nil ? velocity.dx : -velocity.dx
+              let directionIsUndecided = !context.willBegin && velocity.dx == 0 && velocity.dy == 0
+              guard directionIsUndecided || (inward > 0 && inward >= abs(velocity.dy) * 0.7) else { return false }
+            }
+${checkLocation}`
+const transition = join(linkPreview, 'LinkZoomTransition.swift')
+const strictDirectionCheck = `            if rect.horizontalOnly == true {
+              let velocity = context.velocity
               // The JS bounds identify the leading edge. Keep UIKit's own recognition and cancellation rules.
               let inward = rect.minX == nil ? velocity.dx : -velocity.dx
               guard inward > abs(velocity.dy) else { return false }
             }
 ${checkLocation}`
-const transition = join(linkPreview, 'LinkZoomTransition.swift')
-const oldDirectionCheck = directionCheck.replace('guard inward', 'guard context.willBegin, inward')
-patch(transition, checkLocation, directionCheck, oldDirectionCheck)
+patch(transition, checkLocation, directionCheck, [strictDirectionCheck,
+  strictDirectionCheck.replace('guard inward', 'guard context.willBegin, inward')])
 
 const alignmentProvider = `        options.alignmentRectProvider = { context in
           guard
@@ -113,90 +120,120 @@ if (legacyHandoff.test(patchedSource)) {
 }
 
 const zoomEnabler = 'class LinkZoomTransitionEnabler: LinkZoomExpoView {'
-patch(transition, zoomEnabler, `private final class ReedZoomSourceScrollGate: UIGestureRecognizer {
-  private var holdToken: UUID?
-  private var hasTouch = false
-  private var holding: Bool { holdToken != nil }
-
-  func hold(during coordinator: UIViewControllerTransitionCoordinator) {
-    guard !holding else { return }
-    let token = UUID()
-    holdToken = token
-    if !coordinator.animate(alongsideTransition: nil, completion: { [weak self] _ in self?.release(token) }) {
-      release(token)
-    }
-  }
-
-  private func release(_ token: UUID) {
-    guard holdToken == token else { return }
-    holdToken = nil
-    if hasTouch && state == .possible { state = .failed }
-  }
-
-  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-    hasTouch = true
-    if !holding { state = .failed }
-  }
-
-  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-    state = holding ? .recognized : .failed
-  }
-
-  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-    state = .failed
-  }
-
-  override func reset() {
-    super.reset()
-    hasTouch = false
-  }
-
-  override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
-  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
-    !holding && super.canBePrevented(by: preventingGestureRecognizer)
-  }
-}
-
-private func reedHoldZoomSourceScrolls(_ source: UIView, from zoomed: UIViewController) {
-  func hold(_ source: UIView, from zoomed: UIViewController, during coordinator: UIViewControllerTransitionCoordinator) {
-    // During a push the zoomed controller is the destination. Only a return holds the list.
-    guard coordinator.isAnimated, coordinator.viewController(forKey: .from) === zoomed else { return }
-    var ancestor = source.superview
-    while let view = ancestor {
-      ancestor = view.superview
-      guard let scroll = view as? UIScrollView else { continue }
-      let gate: ReedZoomSourceScrollGate
-      if let existing = scroll.gestureRecognizers?.compactMap({ $0 as? ReedZoomSourceScrollGate }).first {
-        gate = existing
-      } else {
-        gate = ReedZoomSourceScrollGate(target: nil, action: nil)
-        gate.cancelsTouchesInView = false
-        scroll.addGestureRecognizer(gate)
-        scroll.panGestureRecognizer.require(toFail: gate)
-      }
-      // A drag already in progress can begin when UIKit releases its zoom artwork.
-      gate.hold(during: coordinator)
-    }
-  }
-
-  if let coordinator = zoomed.transitionCoordinator {
-    hold(source, from: zoomed, during: coordinator)
-  } else {
-    DispatchQueue.main.async { [weak source, weak zoomed] in
-      guard let source, let zoomed, let coordinator = zoomed.transitionCoordinator else { return }
-      hold(source, from: zoomed, during: coordinator)
-    }
-  }
-}
-
-${zoomEnabler}`)
-
-const zoomSourceProvider = '        controller.preferredTransition = .zoom(options: options) { _ in'
-patch(transition, zoomSourceProvider, '        controller.preferredTransition = .zoom(options: options) { context in')
-const zoomSourceReturn = `          return view
-        }
-        return`
-patch(transition, zoomSourceReturn, `          if sourceInfo?.animateAspectRatioChange == true {
+const gatedSource = `          if sourceInfo?.animateAspectRatioChange == true {
             reedHoldZoomSourceScrolls(view, from: context.zoomedViewController)
           }
-${zoomSourceReturn}`)
+`
+
+// Migrate dependencies that were already patched to hold the scroll recognizers.
+const installedTransition = readFileSync(transition, 'utf8')
+if (installedTransition.includes('private final class ReedZoomSourceScrollGate:')) {
+  const withoutGate = installedTransition
+    .replace(/^private final class ReedZoomSourceScrollGate:[\s\S]*?(?=^class LinkZoomTransitionEnabler:)/m, '')
+    .replace(gatedSource, '')
+  writeFileSync(transition, withoutGate)
+}
+
+// Restore the actual source card on installs that used a transparent landing view.
+const previousLanding = readFileSync(transition, 'utf8')
+if (previousLanding.includes('ReedZoomLandingView')) {
+  const restored = previousLanding
+    .replace('private final class ReedZoomLandingView: UIView {}\n\n', '')
+    .replace(/        var returningToSource = false\n        controller\.preferredTransition = \.zoom\(options: options\) \{[^\n]*\n/,
+      '        controller.preferredTransition = .zoom(options: options) { _ in\n')
+    .replace(/^          if sourceInfo\?\.animateAspectRatioChange == true \{\n            let zoomed = context\.zoomedViewController\n[\s\S]*?(?=^          return view$)/m, '')
+  if (/ReedZoomLandingView|returningToSource/.test(restored)) {
+    throw new Error(`Review the previous Reed zoom landing patch for ${transition}.`)
+  }
+  writeFileSync(transition, restored)
+}
+
+// UIKit's zoom keeps its leading-edge interaction. Add an interior pan that
+// uses the same zoom when the reader completes a horizontal return gesture.
+patch(transition, zoomEnabler, `private final class ReedZoomContentSwipe: NSObject, UIGestureRecognizerDelegate {
+  private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(finishSwipe(_:)))
+  private weak var controller: UIViewController?
+  private var direction: CGFloat = 1
+
+  func configure(controller: UIViewController?, bounds: DismissalBoundsRect?) {
+    let active = bounds?.horizontalOnly == true ? controller : nil
+    direction = bounds?.minX == nil ? 1 : -1
+    guard self.controller !== active else { return }
+    pan.view?.removeGestureRecognizer(pan)
+    self.controller = active
+    guard let active else { return }
+    pan.delegate = self
+    pan.maximumNumberOfTouches = 1
+    active.view.addGestureRecognizer(pan)
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    guard let controller, let view = pan.view,
+          controller.navigationController?.topViewController === controller,
+          controller.presentedViewController == nil else { return false }
+    let x = touch.location(in: view).x
+    let distanceFromLeadingEdge = direction > 0 ? x : view.bounds.width - x
+    guard distanceFromLeadingEdge >= 30 else { return false }
+    var ancestor = touch.view
+    while let current = ancestor, current !== view {
+      if let scroll = current as? UIScrollView, scroll.isScrollEnabled, scrollsHorizontally(scroll) { return false }
+      if let input = current as? UITextInput, let selection = input.selectedTextRange, !selection.isEmpty { return false }
+      ancestor = current.superview
+    }
+    return true
+  }
+
+  func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    let travel = pan.translation(in: pan.view)
+    let inward = travel.x * direction
+    return inward > 0 && inward >= abs(travel.y) * 0.8
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard let scroll = otherGestureRecognizer.view as? UIScrollView else { return false }
+    return otherGestureRecognizer === scroll.panGestureRecognizer && !scrollsHorizontally(scroll)
+  }
+
+  private func scrollsHorizontally(_ scroll: UIScrollView) -> Bool {
+    let inset = scroll.adjustedContentInset
+    return scroll.contentSize.width + inset.left + inset.right > scroll.bounds.width + 1
+  }
+
+  @objc private func finishSwipe(_ pan: UIPanGestureRecognizer) {
+    guard pan.state == .ended, let controller, let navigation = controller.navigationController,
+          navigation.topViewController === controller, navigation.viewControllers.count > 1,
+          controller.transitionCoordinator == nil, navigation.transitionCoordinator == nil,
+          controller.presentedViewController == nil else { return }
+    let travel = pan.translation(in: pan.view)
+    let inward = travel.x * direction
+    let speed = pan.velocity(in: pan.view).x * direction
+    guard inward >= 20, inward >= abs(travel.y) * 0.8,
+          inward + speed * 0.12 >= 48 else { return }
+    navigation.popViewController(animated: true)
+  }
+}
+
+${zoomEnabler}
+  private let reedContentSwipe = ReedZoomContentSwipe()`)
+
+const configureZoom = `      if #available(iOS 18.0, *) {
+        let options = UIViewController.Transition.ZoomOptions()`
+patch(transition, configureZoom, `      if #available(iOS 18.0, *) {
+        reedContentSwipe.configure(controller: controller, bounds: dismissalBoundsRect)
+        let options = UIViewController.Transition.ZoomOptions()`)
+
+const enablerDidMove = `        self.setupZoomTransition()
+      }
+    }
+  }
+
+  private func setupZoomTransition()`
+patch(transition, enablerDidMove, `        self.setupZoomTransition()
+      }
+    } else {
+      reedContentSwipe.configure(controller: nil, bounds: nil)
+    }
+  }
+
+  private func setupZoomTransition()`)

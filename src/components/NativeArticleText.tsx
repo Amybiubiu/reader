@@ -14,6 +14,7 @@ type NativeTextDocument = {
   language: string
   serif: boolean
   fontStyle: ReadingFontStyle
+  latinSerifLoaded: boolean
   chineseSerifLoaded: boolean
   selectable: boolean
 }
@@ -38,6 +39,7 @@ const readerModule = Platform.OS === 'ios'
     supportsArticleWebSelectionMenu?: boolean
     supportsSentenceTranslation?: boolean
     isVocabularyWord?: (text: string) => boolean
+    supportsSourceSerif?: boolean
   }>('ReedReaderText') : null
 const NativeView = readerModule?.available === true ? requireNativeViewManager<NativeViewProps>('ReedReaderText') : null
 export const supportsArticleWebSelectionMenu = readerModule?.supportsArticleWebSelectionMenu === true
@@ -62,14 +64,15 @@ interface SentenceTranslationProps extends ViewProps {
 export const NativeSentenceTranslation = readerModule?.supportsSentenceTranslation === true
   ? requireNativeViewManager<SentenceTranslationProps>('ReedReaderText', 'SentenceTranslation') : null
 export function canRenderNativeArticleText(fontStyle: ReadingFontStyle, needsVocabularySelection = false) {
-  if (needsVocabularySelection && readerModule?.supportsVocabularySelection !== true) return false
-  return NativeView != null && (fontStyle === 'sans' || readerModule?.supportsReadingFontStyles === true)
+  if (!NativeView || (needsVocabularySelection && readerModule?.supportsVocabularySelection !== true)) return false
+  if (fontStyle === 'serif') return readerModule?.supportsSourceSerif === true
+  return fontStyle === 'sans' || readerModule?.supportsReadingFontStyles === true
 }
 export const NativeCommentKeyboardDock = readerModule?.keyboardDockAvailable === true
   ? requireNativeViewManager<ViewProps>('ReedReaderText', 'KeyboardDock') : null
 
 export function NativeArticleText({ text, color, background, size, lineHeight, paragraphSpacing, language, fontStyle,
-  chineseSerifLoaded, selectable = true, onHeight, onDoubleTap, savedWords, wordAnchor, addVocabularyTitle, onVocabularyAction, onWordAnchorOffset }: {
+  latinSerifLoaded = false, chineseSerifLoaded, selectable = true, onHeight, onDoubleTap, savedWords, wordAnchor, addVocabularyTitle, onVocabularyAction, onWordAnchorOffset }: {
   text: string
   color: string
   background?: string
@@ -78,6 +81,7 @@ export function NativeArticleText({ text, color, background, size, lineHeight, p
   paragraphSpacing: number
   language?: string
   fontStyle: ReadingFontStyle
+  latinSerifLoaded?: boolean
   chineseSerifLoaded: boolean
   selectable?: boolean
   onHeight?: (height: number) => void
@@ -98,10 +102,11 @@ export function NativeArticleText({ text, color, background, size, lineHeight, p
       language: language || 'zh-CN',
       fontStyle,
       serif: fontStyle === 'serif',
+      latinSerifLoaded,
       chineseSerifLoaded,
       selectable,
     }
-  }, [chineseSerifLoaded, color, fontStyle, language, lineHeight, paragraphSpacing, selectable, size, text])
+  }, [chineseSerifLoaded, color, fontStyle, language, latinSerifLoaded, lineHeight, paragraphSpacing, selectable, size, text])
   if (!NativeView) return null
 
   return <NativeView document={document} testID="native-article-text"

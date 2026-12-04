@@ -8,7 +8,8 @@ import { isVocabularySelection, vocabularySelectionLimit, type PostWordHit } fro
 import { escapeArticleHtml, readerUrl } from '../lib/article-body'
 import { articleWordWebScript } from '../lib/article-word-web-script'
 import { useI18n } from '../lib/i18n'
-import { chineseReadingSerifAsset, readingTextStyle, useReadingSerifFallback, type ReadingFontStyle } from '../lib/reading-preferences'
+import { chineseReadingSerifAsset, latinReadingSerifAsset, readingTextStyle, type ReadingFontStyle,
+  type ReadingSerifFonts } from '../lib/reading-preferences'
 import { useReduceMotion } from './AnchoredMenu'
 import { ArticleBodySkeleton } from './ArticleDetailState'
 import { NativeArticleSelectionMenu, NativeArticleText, canRenderNativeArticleText, supportsArticleWebSelectionMenu } from './NativeArticleText'
@@ -21,22 +22,45 @@ const webMeasurementTimeout = 6000
 const noSavedWords: readonly string[] = []
 const hanFontRanges = 'U+2E80-2FFF,U+3000-303F,U+3400-9FFF,U+F900-FAFF,U+FF01-FF60,U+FFE0-FFE6,U+20000-323AF'
 
-let songtiData: string | undefined
-let songtiLoading: Promise<string> | undefined
+const webFontData = new Map<number, string>()
+const webFontLoads = new Map<number, Promise<string>>()
 
-function loadSongti() {
-  songtiLoading ??= Asset.fromModule(chineseReadingSerifAsset).downloadAsync()
+function loadWebFont(assetId: number) {
+  const current = webFontLoads.get(assetId)
+  if (current) return current
+  const loading = Asset.fromModule(assetId).downloadAsync()
     .then((asset) => asset.localUri ? new File(asset.localUri).base64() : '')
-    .then((data) => { songtiData = data; return data })
-    .catch(() => { songtiData = ''; return '' })
-  return songtiLoading
+    .catch(() => '')
+    .then((data) => {
+      webFontData.set(assetId, data)
+      return data
+    })
+  webFontLoads.set(assetId, loading)
+  return loading
+}
+
+function useWebFont(assetId: number, enabled: boolean) {
+  const [data, setData] = useState(() => webFontData.get(assetId))
+  useEffect(() => {
+    if (!enabled) return
+    const cached = webFontData.get(assetId)
+    if (cached !== undefined) {
+      setData(cached)
+      return
+    }
+    let active = true
+    const timer = setTimeout(() => { if (active) setData('') }, webMeasurementTimeout)
+    void loadWebFont(assetId).then((font) => { if (active) setData(font) }).finally(() => clearTimeout(timer))
+    return () => { active = false; clearTimeout(timer) }
+  }, [assetId, enabled])
+  return enabled ? data : ''
 }
 
 function cssColor(value: string, fallback: string) {
   return /^#(?:[a-f\d]{3,4}|[a-f\d]{6}|[a-f\d]{8})$/i.test(value) || /^rgba?\([\d.%\s,]+\)$/.test(value) ? value : fallback
 }
 
-function webTypography(fontStyle: ReadingFontStyle, language: string | undefined, font: string | undefined) {
+function webTypography(fontStyle: ReadingFontStyle, language: string | undefined, hanFont: string, latinFont: string) {
   const serif = fontStyle === 'serif'
   const light = fontStyle === 'sans-light'
   const region = /-(hk|mo)(-|$)/i.test(language ?? '') ? 'HK' : /-(hant|tw)(-|$)/i.test(language ?? '') ? 'TC' : 'SC'
@@ -44,22 +68,23 @@ function webTypography(fontStyle: ReadingFontStyle, language: string | undefined
   let han = ''
   if (serif) {
     const songti = region === 'SC' ? 'SC' : 'TC'
-    const fallback = font ? `,url(data:font/otf;base64,${font}) format('opentype')` : ''
+    const fallback = hanFont ? `,url(data:font/otf;base64,${hanFont}) format('opentype')` : ''
     han = face(`local('STSongti-${songti}-Regular'),local('Songti ${songti}')${fallback}`, '400')
   } else if (Platform.OS === 'ios') {
     han = face(`local('PingFang${region}-Light')`, '300') + face(`local('PingFang${region}-Regular')`, '400')
       + face(`local('PingFang${region}-Medium')`, '500') + face(`local('PingFang${region}-Semibold')`, '600 900')
   }
-  const family = serif ? "-apple-system-ui-serif,ui-serif,Georgia,'Times New Roman',serif"
+  const latin = latinFont ? `@font-face{font-family:ReaderLatin;src:url(data:font/otf;base64,${latinFont}) format('opentype');font-display:swap;}` : ''
+  const family = serif ? `${latin ? 'ReaderLatin,' : ''}Georgia,'Times New Roman',serif`
     : "-apple-system,system-ui,BlinkMacSystemFont,sans-serif"
-  return `${han}main{font-family:${han ? 'ReaderHan,' : ''}${family};font-weight:${light ? 300 : 400};}`
+  return `${han}${latin}main{font-family:${han ? 'ReaderHan,' : ''}${family};font-weight:${light ? 300 : 400};}`
     + (light ? '@media (prefers-contrast:more){main{font-weight:400;}}' : '')
 }
 
 export type WebVocabularySelection = { hit: PostWordHit; clear: () => void }
 
 export function ArticleReaderBody({ text, richHtml, fallback, language, color, background, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, size, lineHeight, paragraphSpacing,
-  readerFontStyle, onHeight, onLink, onImage, onDoubleTap, onVocabularyAction, onWebSelectionChange, savedWords = noSavedWords, wordAnchor, onWordAnchorOffset }: {
+  readerFontStyle, serifFonts, containsHan, onHeight, onLink, onImage, onDoubleTap, onVocabularyAction, onWebSelectionChange, savedWords = noSavedWords, wordAnchor, onWordAnchorOffset }: {
   text?: string
   richHtml?: string
   fallback?: ReactNode
@@ -75,6 +100,8 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   lineHeight: number
   paragraphSpacing: number
   readerFontStyle: ReadingFontStyle
+  serifFonts: ReadingSerifFonts
+  containsHan: boolean
   onHeight: (height: number) => void
   onLink?: (url: string) => void
   onImage?: (url: string) => void
@@ -92,11 +119,12 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   const vocabularyActionTitle = t('添加到生词本', 'Add to Vocabulary')
   const webview = useRef<WebView>(null)
   const nativeText = !richHtml && canRenderNativeArticleText(readerFontStyle, lookupEnabled || !!wordAnchor) ? text : undefined
-  const containsHan = useMemo(() => /\p{Script=Han}/u.test(text ?? richHtml ?? ''), [richHtml, text])
-  const needsNativeFont = !!nativeText && readerFontStyle === 'serif' && containsHan
-  const nativeFont = useReadingSerifFallback(needsNativeFont)
-  const waitingForNativeFont = needsNativeFont && nativeFont === undefined
-  const needsWebFont = !nativeText && readerFontStyle === 'serif' && containsHan
+  const serif = readerFontStyle === 'serif'
+  const waitingForNativeFont = !!nativeText && serif && (serifFonts.latin === undefined || serifFonts.chinese === undefined)
+  const needsWebSerif = !nativeText && serif
+  const hanFont = useWebFont(chineseReadingSerifAsset, needsWebSerif && containsHan)
+  const latinFont = useWebFont(latinReadingSerifAsset, needsWebSerif)
+  const waitingForWebFont = hanFont === undefined || latinFont === undefined
   const [height, setHeight] = useState<number>()
   const [failed, setFailed] = useState(false)
   const [reaction, setReaction] = useState<{ x: number; y: number }>()
@@ -110,23 +138,15 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     const timer = setTimeout(() => setReaction(undefined), likeDuration)
     return () => clearTimeout(timer)
   }, [reaction])
-  const [font, setFont] = useState(songtiData)
-  useEffect(() => {
-    if (!needsWebFont) return
-    if (songtiData !== undefined) {
-      setFont(songtiData)
-      return
-    }
-    let active = true
-    const timer = setTimeout(() => { if (active) setFont('') }, webMeasurementTimeout)
-    void loadSongti().then((data) => { if (active) setFont(data) }).finally(() => clearTimeout(timer))
-    return () => { active = false; clearTimeout(timer) }
-  }, [needsWebFont])
-  const typography = useMemo(() => needsWebFont && font === undefined ? undefined : webTypography(readerFontStyle, language, font),
-    [font, language, needsWebFont, readerFontStyle])
+  const typography = useMemo(() => hanFont === undefined || latinFont === undefined ? undefined
+    : webTypography(readerFontStyle, language, hanFont, latinFont), [hanFont, language, latinFont, readerFontStyle])
   const applyTypography = useCallback(() => {
     if (typography) webview.current?.injectJavaScript(`window.setReaderTypography?.(${JSON.stringify(typography)});true;`)
   }, [typography])
+  const applySpacing = useCallback(() => {
+    webview.current?.injectJavaScript(`window.setReaderSpacing?.(${JSON.stringify([lineHeight, paragraphSpacing])});true;`)
+  }, [lineHeight, paragraphSpacing])
+
   const anchorWord = wordAnchor?.word
   const anchorCharacter = wordAnchor?.character
   const applyWordAnchor = useCallback(() => {
@@ -159,13 +179,13 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http:; font-src data:; style-src 'nonce-reed-reader'; script-src 'nonce-reed-reader';">
 <style nonce="reed-reader">
   html,body{margin:0;padding:0;overflow:hidden;background:transparent;}
-  main{display:flow-root;font-size:${size}px;line-height:${lineHeight}px;line-break:strict;text-autospace:normal;
+  main{display:flow-root;font-size:${size}px;line-height:var(--reader-line-height,1.72);line-break:strict;text-autospace:normal;
     overflow-wrap:anywhere;word-break:normal;-webkit-text-size-adjust:100%;color:${ink};}
   main:lang(en){hyphens:auto;}
   main{touch-action:manipulation;}
   mark.reed-saved-word{color:inherit;border-radius:4px;background-color:rgba(240,186,58,0.36);
     -webkit-box-decoration-break:clone;box-decoration-break:clone;}
-  p{margin:0 0 ${paragraphSpacing}px;hanging-punctuation:allow-end last;}
+  p{margin:0 0 var(--reader-paragraph-spacing,20px);hanging-punctuation:allow-end last;}
   main > :last-child,blockquote > :last-child,li > :last-child,figure > :last-child{margin-bottom:0;}
   main > :first-child{margin-top:0;}
   a{color:inherit;text-decoration:underline;text-underline-offset:.13em;}
@@ -184,7 +204,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   li+li,li>ol,li>ul{margin-top:.35em;}
   code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:400;}
   code{font-size:.92em;}
-  pre{margin:0 0 ${paragraphSpacing}px;padding:10px 12px;background:${elevated};
+  pre{margin:0 0 var(--reader-paragraph-spacing,20px);padding:10px 12px;background:${elevated};
     border-radius:8px;line-height:1.58;white-space:pre-wrap;overflow-wrap:anywhere;}
   pre code{white-space:inherit;}
   .article-table-block{margin:16px 0;}
@@ -236,6 +256,10 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
       reportHeight();
     });
   };
+  window.setReaderSpacing = ([lineHeight, paragraphSpacing]) => {
+    main.style.setProperty('--reader-line-height',lineHeight+'px');
+    main.style.setProperty('--reader-paragraph-spacing',paragraphSpacing+'px');
+  };
   send('typographyReady',null);
   main.querySelectorAll('.article-table').forEach((table) => {
     const updateEdges = () => {
@@ -280,7 +304,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     const link = event.target.closest('a[href]');
     if (!image && !link) return;
     event.preventDefault();
-    if (image) send('image',image.src);
+    if (image) send('image',image.dataset.offlineSrc || image.src);
     else send('link',link.href);
   });
   main.querySelectorAll('img').forEach((image) => {
@@ -292,11 +316,14 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     });
   });
 </script></html>` }
-  }, [nativeText, paragraphs, richHtml, language, size, lineHeight, color, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, paragraphSpacing, viewImage,
+  }, [nativeText, paragraphs, richHtml, language, size, color, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, viewImage,
     lookupEnabled, systemVocabularyMenu])
   useEffect(() => {
     if (document) applyTypography()
   }, [applyTypography, document])
+  useEffect(() => {
+    if (document) applySpacing()
+  }, [applySpacing, document])
   useEffect(() => {
     if (document) applyWordAnchor()
   }, [applyWordAnchor, document])
@@ -306,10 +333,10 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
 
   const ready = height != null && !failed
   useEffect(() => {
-    if (ready || failed || waitingForNativeFont || (needsWebFont && font === undefined)) return
+    if (ready || failed || waitingForNativeFont || waitingForWebFont) return
     const timer = setTimeout(() => setFailed(true), nativeText ? nativeMeasurementTimeout : webMeasurementTimeout)
     return () => clearTimeout(timer)
-  }, [failed, font, nativeText, needsWebFont, ready, waitingForNativeFont])
+  }, [failed, nativeText, ready, waitingForNativeFont, waitingForWebFont])
   const reactAt = (point: { x: number; y: number }) => {
     if (onDoubleTap() && !reducedMotion) setReaction(point)
   }
@@ -318,13 +345,13 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     onLayout={failed ? (event) => onHeight(event.nativeEvent.layout.height) : undefined}>
     {!ready && !failed && <ArticleBodySkeleton />}
     {failed && (fallback ?? paragraphs.map((paragraph, index) => <Text key={index} selectable allowFontScaling={false} lineBreakStrategyIOS="standard"
-      style={{ ...readingTextStyle(readerFontStyle, language, nativeFont), color, fontSize: size, lineHeight, marginTop: index ? paragraphSpacing : 0 }}>{paragraph}</Text>))}
+      style={{ ...readingTextStyle(readerFontStyle, language, serifFonts), color, fontSize: size, lineHeight, marginTop: index ? paragraphSpacing : 0 }}>{paragraph}</Text>))}
     {!!nativeText && !failed && (!waitingForNativeFont || ready) && <View pointerEvents={ready ? 'auto' : 'none'} style={ready ? undefined : styles.measuring}
       accessibilityElementsHidden={!ready} importantForAccessibility={ready ? 'auto' : 'no-hide-descendants'}
       onLayout={ready ? (event) => onHeight(event.nativeEvent.layout.height) : undefined}>
       <NativeArticleText text={nativeText} color={color} background={background} size={size} lineHeight={lineHeight}
         paragraphSpacing={paragraphSpacing} language={language} fontStyle={waitingForNativeFont ? 'sans' : readerFontStyle}
-        chineseSerifLoaded={nativeFont === true}
+        latinSerifLoaded={serifFonts.latin === true} chineseSerifLoaded={serifFonts.chinese === true}
         savedWords={savedWords} wordAnchor={wordAnchor}
         addVocabularyTitle={lookupEnabled ? vocabularyActionTitle : undefined}
         onVocabularyAction={onVocabularyAction} onWordAnchorOffset={onWordAnchorOffset}
@@ -345,6 +372,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
           try {
             const { kind, value } = JSON.parse(event.nativeEvent.data)
             if (kind === 'typographyReady') {
+              applySpacing()
               applyTypography()
               applyWordAnchor()
               applySavedWords()

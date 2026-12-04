@@ -4,8 +4,8 @@ import { canRenderNativeArticleText, NativeArticleText } from '../components/Nat
 import { SettingsChoice, SettingsForm, SettingsSection } from '../components/SettingsForm'
 import { Text } from '../components/ui'
 import { useI18n } from '../lib/i18n'
-import { appearancePalette, readingFontStyle, readingMetrics, readingSizes, readingTextStyle, useReadingPreferences,
-  useReadingSerifFallback } from '../lib/reading-preferences'
+import { appearancePalette, readingFontStyle, readingMetrics, readingSizes, readingSpacingOptions, readingTextStyle,
+  useReadingPreferences, useReadingSerifFonts } from '../lib/reading-preferences'
 import { formatReadingSentences } from '../lib/reading-sentences'
 import { usePalette, useSession } from '../lib/state'
 
@@ -16,9 +16,9 @@ export default function ReadingSettings() {
   const { locale, t } = useI18n()
   const yellow = appearancePalette('paper', p)
   const sample = p
-  const font = readingFontStyle(preferences)
-  const serifLoaded = useReadingSerifFallback(font === 'serif' && locale === 'zh-CN')
-  const typography = readingTextStyle(font, locale, serifLoaded)
+  const font = readingFontStyle(preferences, locale === 'en' ? 'serif' : undefined)
+  const serifFonts = useReadingSerifFonts(font === 'serif', locale === 'zh-CN')
+  const typography = readingTextStyle(font, locale, serifFonts)
   const size = readingSizes[fontSize]
   const { lineHeight, paragraphSpacing, margin } = readingMetrics(preferences, size)
   const paragraphs = [
@@ -28,14 +28,10 @@ export default function ReadingSettings() {
       'I slow my steps and walk along the bank awhile. The breeze still carries the chill of morning.'),
   ].map((paragraph) => preferences.sentences === 'sentence' ? formatReadingSentences(paragraph) : paragraph)
   const nativePreview = canRenderNativeArticleText(font)
-  const waitingForSerif = font === 'serif' && locale === 'zh-CN' && serifLoaded === undefined
+  const waitingForSerif = serifFonts.latin === undefined || serifFonts.chinese === undefined
   const [previewMeasured, setPreviewMeasured] = useState(false)
   const showNativePreview = nativePreview && !waitingForSerif && previewMeasured
-  const spacingOptions = [
-    { value: 'compact', label: t('紧凑', 'Tight') },
-    { value: 'standard', label: t('默认', 'Default') },
-    { value: 'relaxed', label: t('舒展', 'Loose') },
-  ] as const
+  const spacingOptions = readingSpacingOptions(t)
 
   return <SettingsForm testID="reading-appearance-form">
     <View style={[styles.preview, { backgroundColor: sample.background, borderColor: sample.border, paddingHorizontal: margin }]}
@@ -50,7 +46,8 @@ export default function ReadingSettings() {
         {nativePreview && !waitingForSerif && <View style={showNativePreview ? undefined : styles.measurePreview}
           accessibilityElementsHidden={!showNativePreview} pointerEvents={showNativePreview ? 'auto' : 'none'}>
           <NativeArticleText text={paragraphs.join('\n\n')} color={sample.foreground} size={size} lineHeight={lineHeight}
-            paragraphSpacing={paragraphSpacing} language={locale} fontStyle={font} chineseSerifLoaded={serifLoaded === true}
+            paragraphSpacing={paragraphSpacing} language={locale} fontStyle={font}
+            latinSerifLoaded={serifFonts.latin === true} chineseSerifLoaded={serifFonts.chinese === true}
             selectable={false} onHeight={() => setPreviewMeasured(true)} />
         </View>}
       </View>
@@ -77,9 +74,9 @@ export default function ReadingSettings() {
         onChange={(value) => setPreference('sentences', value)} options={[
           { value: 'paragraph', label: t('随段落', 'By Paragraph') }, { value: 'sentence', label: t('逐句换行', 'One Per Line') },
         ]} />
-      <SettingsChoice label={t('行间距', 'Line Spacing')} identifier="lines" value={preferences.lines}
+      <SettingsChoice label={t('行距', 'Line Spacing')} identifier="lines" value={preferences.lines}
         onChange={(value) => setPreference('lines', value)} options={spacingOptions} />
-      <SettingsChoice label={t('段间距', 'Paragraph Spacing')} identifier="paragraphs" value={preferences.paragraphs}
+      <SettingsChoice label={t('段距', 'Paragraph Spacing')} identifier="paragraphs" value={preferences.paragraphs}
         onChange={(value) => setPreference('paragraphs', value)} options={spacingOptions} />
       <SettingsChoice label={t('左右边距', 'Side Margins')} identifier="margins" value={preferences.margins}
         onChange={(value) => setPreference('margins', value)} options={[

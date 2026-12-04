@@ -22,6 +22,9 @@ public final class ReedProfileMaterialModule: Module {
     }
     Constant("supportsCompactSwiftUITabs") { true }
     Constant("supportsProfileGradient") { true }
+    AsyncFunction("sampleSiteArtwork") { (image: SharedRef<UIImage>) -> [Int]? in
+      siteArtworkPixels(image.ref)
+    }
     View(ReedProfileMaterialView.self) {
       Prop("variant") { (view: ReedProfileMaterialView, value: String?) in
         view.setVariant(value)
@@ -79,6 +82,26 @@ public final class ReedProfileMaterialModule: Module {
       Prop("ink") { (view: ReedSwiftUITabBarView, ink: UIColor) in view.ink = ink }
     }
   }
+}
+
+private func siteArtworkPixels(_ artwork: UIImage) -> [Int]? {
+  guard let image = artwork.cgImage, image.width > 0, image.height > 0,
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+  let side = 32
+  var pixels = [UInt8](repeating: 0, count: side * side * 4)
+  let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+    let layout = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+    guard let context = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                  bytesPerRow: side * 4, space: colorSpace, bitmapInfo: layout) else { return false }
+    let scale = CGFloat(side) / CGFloat(max(image.width, image.height))
+    let width = CGFloat(image.width) * scale
+    let height = CGFloat(image.height) * scale
+    context.interpolationQuality = .high
+    context.draw(image, in: CGRect(x: (CGFloat(side) - width) / 2, y: (CGFloat(side) - height) / 2,
+                                   width: width, height: height))
+    return true
+  }
+  return drawn ? pixels.map(Int.init) : nil
 }
 
 struct ReedProfileGradientStop: Record {

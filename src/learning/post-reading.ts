@@ -6,6 +6,7 @@ export type PostFeed = 'today' | 'discover' | 'latest' | 'hot'
 export type FeedSnapshot = {
   items: Article[]
   filteringPending: boolean
+  capturedAt?: number
 }
 
 export const vocabularySelectionLimit = 8000

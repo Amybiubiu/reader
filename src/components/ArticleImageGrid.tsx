@@ -1,3 +1,4 @@
+import { offlineImageUri, useOfflineMediaRevision } from '../learning/offline-media'
 import { Image } from 'expo-image'
 import { useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
@@ -16,6 +17,7 @@ type ArticleImageGridProps = {
 const columnCount = 3
 
 export function ArticleImageGrid({ images, firstImage, onImagePress, variant = 'detail' }: ArticleImageGridProps) {
+  useOfflineMediaRevision()
   const p = usePalette()
   const { t, formatNumber } = useI18n()
   const [dimensions, setDimensions] = useState<Record<string, number>>({})
@@ -59,7 +61,7 @@ export function ArticleImageGrid({ images, firstImage, onImagePress, variant = '
           const artwork = <>
             <Image
               accessible={false}
-              source={url}
+              source={offlineImageUri(url)}
               recyclingKey={url}
               cachePolicy="memory-disk"
               contentFit="cover"

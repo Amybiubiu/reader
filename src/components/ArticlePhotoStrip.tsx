@@ -1,3 +1,4 @@
+import { offlineImageUri, useOfflineMediaRevision } from '../learning/offline-media'
 import { Image } from 'expo-image'
 import { useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
@@ -12,6 +13,7 @@ export function ArticlePhotoStrip({ images, firstImage, width, onOpen }: {
   width: number
   onOpen: (index: number) => void
 }) {
+  useOfflineMediaRevision()
   const p = usePalette()
   const { t, formatNumber } = useI18n()
   const [ratios, setRatios] = useState<Record<string, number>>({})
@@ -47,7 +49,7 @@ export function ArticlePhotoStrip({ images, firstImage, width, onOpen }: {
         const clipped = tileHeight + 1 < tileWidth / aspect
         return <Pressable key={uri} accessibilityRole="imagebutton" accessibilityLabel={t('查看图片', 'View photo') + ' ' + formatNumber(index + 1)}
           onPress={() => onOpen(index)} style={[styles.tile, { width: tileWidth, height: tileHeight, backgroundColor: p.raised }]}>
-          <Image source={uri} contentFit="cover" contentPosition={clipped ? 'top' : 'center'} transition={180}
+          <Image source={offlineImageUri(uri)} contentFit="cover" contentPosition={clipped ? 'top' : 'center'} transition={180}
             style={StyleSheet.absoluteFill} cachePolicy="memory-disk"
             onError={() => setFailed((previous) => [...previous, uri])}
             onLoad={({ source }) => {

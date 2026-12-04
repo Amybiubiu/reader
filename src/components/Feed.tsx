@@ -1,3 +1,4 @@
+import { applyArticleActions, queueArticleAction, useArticleActions } from '../learning/article-actions'
 import { useIsFocused, useNavigation } from 'expo-router'
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Alert, Animated, Easing, Platform, StyleSheet, View, findNodeHandle, type FlatList, type ListRenderItem, type ViewToken } from 'react-native'
@@ -59,6 +60,7 @@ export const Feed = memo(function Feed({
   const [leaving, setLeaving] = useState(() => new Set<number>())
   const [reacting, setReacting] = useState<{ viewerId?: number; rows: Map<number, ArticleReaction> }>()
   const viewerId = user?.userId
+  const actionState = useArticleActions(viewerId)
   const currentViewer = useRef(viewerId)
   currentViewer.current = viewerId
   const reactions = reacting?.viewerId === viewerId ? reacting?.rows ?? noReactions : noReactions
@@ -158,6 +160,19 @@ export const Feed = memo(function Feed({
   const vote = useCallback(async (item: Article, choice: ArticleVote) => {
     if (!requireUser() || voting.current.has(item.articleId)) return
     const id = item.articleId
+    if (isOfflineReadingSupported && viewerId) {
+      const displayed = applyArticleActions(item, actionState)
+      const { value } = nextArticleReaction(displayed, choice)
+      try {
+        await queueArticleAction(viewerId, item, { kind: 'vote', value: value.liked ? 'like' : value.disliked ? 'dislike' : 'none' }, recommId)
+        if (currentViewer.current === viewerId && kind === 'discover' && value.disliked) {
+          if (!dismiss(id) && !applyNewContent()) void load()
+        }
+      } catch (error) {
+        if (currentViewer.current === viewerId) Alert.alert(message(error, locale))
+      }
+      return
+    }
     const controller = new AbortController()
     voting.current.set(id, controller)
     const shouldLeave = kind === 'discover' && choice === 'dislike' && !item.disliked
@@ -200,7 +215,7 @@ export const Feed = memo(function Feed({
         })
       }
     }
-  }, [applyNewContent, dismiss, kind, load, locale, recommId, reduceMotion, requireUser, update, viewerId])
+  }, [actionState, applyNewContent, dismiss, kind, load, locale, recommId, reduceMotion, requireUser, update, viewerId])
 
   const homeFeed = kind === 'today' || kind === 'discover' ? kind : undefined
   const following = kind === 'latest' || kind === 'hot'

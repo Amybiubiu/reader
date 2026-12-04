@@ -1,13 +1,19 @@
-import { Image } from 'expo-image'
+import { useOfflineImage } from '../learning/offline-media'
+import { Image, type ImageRef } from 'expo-image'
 import { requireNativeViewManager, requireOptionalNativeModule } from 'expo-modules-core'
 import { memo, useEffect, useMemo, useState } from 'react'
 import { Platform, StyleSheet, View, useWindowDimensions, type ViewProps } from 'react-native'
 import { Text, avatarColor } from '../components/ui'
 import { webUrl } from '../lib/api'
 import type { Palette } from '../lib/state'
+import { siteLogoColors, siteSampleSize, type SiteLogoColors } from './site-logo-color'
 
 const materialModule = Platform.OS === 'ios'
-  ? requireOptionalNativeModule<{ available: boolean; supportsProfileGradient?: boolean }>('ReedProfileMaterial')
+  ? requireOptionalNativeModule<{
+    available: boolean
+    supportsProfileGradient?: boolean
+    sampleSiteArtwork?: (image: ImageRef) => Promise<number[] | null>
+  }>('ReedProfileMaterial')
   : null
 const CoverMaterial = materialModule?.available === true
   ? requireNativeViewManager<ViewProps>('ReedProfileMaterial')
@@ -24,10 +30,12 @@ type Accent = {
 }
 type ProfileArtwork = { avatar?: string; cover?: string; localAvatar?: boolean; localCover?: boolean }
 type AtmosphereColors = { join: string; middle: string; blurhash?: string }
+type SiteAtmosphereColors = { primary: string; secondary: string; wash: string }
 type GradientStop = { location: number; color: string }
 export type ProfilePalette = Palette & {
   coverStatusBarStyle: 'light' | 'dark'
   atmosphere?: AtmosphereColors
+  siteAtmosphere?: SiteAtmosphereColors
 }
 // These fallback colors and mixing strengths are shared with the original profile artwork.
 const fallback: Accent = {
@@ -37,6 +45,8 @@ const fallback: Accent = {
 }
 const accents = new Map<string, Accent>()
 const accentRequests = new Map<string, Promise<Accent | undefined>>()
+const siteColors = new Map<string, SiteLogoColors | null>()
+const siteColorRequests = new Map<string, Promise<SiteLogoColors | null>>()
 const accentImageSize = 128
 const base83 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~'
 const base64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
@@ -83,7 +93,7 @@ function dominantColor(samples: RGB[]) {
   return dominant.score < 0.28 ? average(samples) : average(dominant.colors)
 }
 
-function samplePalette(hash: string) {
+function blurhashPixels(hash: string, size: number) {
   const flag = readHash(hash, 0, 1)
   const columns = flag % 9 + 1
   const rows = Math.floor(flag / 9) + 1
@@ -96,12 +106,12 @@ function samplePalette(hash: string) {
     coefficients.push([decode(Math.floor(ac / 361)), decode(Math.floor(ac / 19) % 19), decode(ac % 19)])
   }
   const samples: RGB[] = []
-  for (let y = 0; y < 8; y++) {
-    for (let x = 0; x < 8; x++) {
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
       const rgb: RGB = [0, 0, 0]
       coefficients.forEach((coefficient, index) => {
-        const basis = Math.cos(Math.PI * (x + 0.5) * (index % columns) / 8)
-          * Math.cos(Math.PI * (y + 0.5) * Math.floor(index / columns) / 8)
+        const basis = Math.cos(Math.PI * (x + 0.5) * (index % columns) / size)
+          * Math.cos(Math.PI * (y + 0.5) * Math.floor(index / columns) / size)
         rgb[0] += coefficient[0] * basis
         rgb[1] += coefficient[1] * basis
         rgb[2] += coefficient[2] * basis
@@ -109,6 +119,11 @@ function samplePalette(hash: string) {
       samples.push([linearToSRGB(rgb[0]), linearToSRGB(rgb[1]), linearToSRGB(rgb[2])])
     }
   }
+  return samples
+}
+
+function samplePalette(hash: string) {
+  const samples = blurhashPixels(hash, 8)
   const nearest = (targetLightness: number, targetSaturation: number) => {
     let match = samples[0]
     let best = Infinity
@@ -178,6 +193,65 @@ function useAccent(source: string | null) {
   return source ? accents.get(source) ?? (resolved?.source === source ? resolved.accent : undefined) : undefined
 }
 
+async function sampleSiteColor(source: string): Promise<SiteLogoColors | undefined> {
+  if (Platform.OS === 'web') {
+    const logo = new window.Image()
+    logo.crossOrigin = 'anonymous'
+    logo.src = source
+    await logo.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = siteSampleSize
+    canvas.height = siteSampleSize
+    const context = canvas.getContext('2d')
+    if (!context || !logo.naturalWidth || !logo.naturalHeight) return
+    const scale = siteSampleSize / Math.max(logo.naturalWidth, logo.naturalHeight)
+    const width = logo.naturalWidth * scale
+    const height = logo.naturalHeight * scale
+    context.drawImage(logo, (siteSampleSize - width) / 2, (siteSampleSize - height) / 2, width, height)
+    // Canvas returns straight RGBA. Match the Core Graphics sampling format.
+    const pixels = context.getImageData(0, 0, siteSampleSize, siteSampleSize).data
+    for (let index = 0; index < pixels.length; index += 4) {
+      const alpha = pixels[index + 3] / 255
+      pixels[index] *= alpha
+      pixels[index + 1] *= alpha
+      pixels[index + 2] *= alpha
+    }
+    return siteLogoColors(pixels, siteSampleSize)
+  }
+
+  const thumbnail = await Image.loadAsync(source, { maxWidth: accentImageSize, maxHeight: accentImageSize })
+  const pixels = await materialModule?.sampleSiteArtwork?.(thumbnail).catch(() => null)
+  if (pixels) return siteLogoColors(pixels, siteSampleSize)
+  const hash = await Image.generateBlurhashAsync(thumbnail, [6, 6])
+  const size = 12
+  if (hash) return siteLogoColors(blurhashPixels(hash, size).flatMap((rgb) => [...rgb, 255]), size)
+}
+
+function useSiteColor(source: string | undefined) {
+  const [resolved, setResolved] = useState<{ source: string; color: SiteLogoColors | null }>()
+  useEffect(() => {
+    if (!source || siteColors.has(source)) return
+    let active = true
+    let request = siteColorRequests.get(source)
+    if (!request) {
+      request = sampleSiteColor(source)
+        .then((color) => {
+          if (siteColors.size >= 64) {
+            const oldest = siteColors.keys().next().value
+            if (oldest) siteColors.delete(oldest)
+          }
+          siteColors.set(source, color ?? null)
+          return color ?? null
+        }, () => null)
+        .finally(() => { siteColorRequests.delete(source) })
+      siteColorRequests.set(source, request)
+    }
+    void request.then((color) => { if (active) setResolved({ source, color }) })
+    return () => { active = false }
+  }, [source])
+  return source ? siteColors.get(source) ?? (resolved?.source === source ? resolved.color : undefined) : undefined
+}
+
 function artworkUri(value?: string, local?: boolean) {
   const uri = typeof value === 'string' ? value.trim() : undefined
   return local ? uri || null : webUrl(uri)
@@ -213,14 +287,61 @@ function legibleMix(base: RGB, tint: RGB, amount: number, isLegible: (color: RGB
   return mix(base, tint, low)
 }
 
-export function useProfilePalette(base: Palette, { cover, avatar, localCover, localAvatar }: ProfileArtwork): ProfilePalette {
-  const coverUri = artworkUri(cover, localCover)
-  const avatarUri = artworkUri(avatar, localAvatar)
-  const coverAccent = useAccent(coverUri)
-  const avatarAccent = useAccent(!coverUri || coverAccent === null ? avatarUri : null)
+function sitePalette(base: Palette, colors: SiteLogoColors | null | undefined): ProfilePalette {
+  const coverStatusBarStyle = base.dark ? 'light' : 'dark'
+  const surface = toRGB(base.background)
+  const foreground = toRGB(base.foreground)
+  if (!colors) {
+    const surfaceLightness = luminance(surface)
+    const tertiary = legibleMix(foreground, toRGB(base.tertiary), 1, (value) =>
+      contrast(luminance(value), surfaceLightness) >= 4.55)
+    return { ...base, coverStatusBarStyle, tertiary: toHex(tertiary) }
+  }
+  const soften = (color: RGB, amount: number) => {
+    const lightness = Math.round((Math.max(...color) + Math.min(...color)) / 2)
+    return mix([lightness, lightness, lightness], color, amount)
+  }
+  const pigment = soften(colors.primary, 0.74)
+  const background = base.grouped ? surface : mix(surface, pigment, base.dark ? 0.23 : 0.12)
+  const foregroundLightness = luminance(foreground)
+  const washToward = (tint: RGB, amount: number) => legibleMix(background, tint, amount, (color) =>
+    contrast(foregroundLightness, luminance(color)) >= 8)
+  const support = colors.secondary ? soften(colors.secondary, 0.58) : soften(colors.primary, 0.42)
+  const primary = washToward(pigment, base.dark ? 0.47 : 0.38)
+  const secondary = washToward(support, base.dark ? 0.38 : 0.29)
+  const wash = washToward(pigment, base.dark ? 0.22 : 0.18)
+  const raised = mix(background, foreground, base.dark ? 0.065 : 0.042)
+  const surfaces = [background, primary, secondary, wash, mix(primary, secondary, 0.5), raised].map(luminance)
+  const ink = (target: RGB) => toHex(legibleMix(foreground, target, 1, (value) => {
+    const lightness = luminance(value)
+    return surfaces.every((sample) => contrast(lightness, sample) >= 4.55)
+  }))
+
+  return {
+    ...base,
+    coverStatusBarStyle,
+    siteAtmosphere: { primary: toHex(primary), secondary: toHex(secondary), wash: toHex(wash) },
+    background: toHex(background),
+    raised: toHex(raised),
+    border: toHex(mix(background, foreground, base.dark ? 0.13 : 0.09)),
+    secondary: ink(mix(foreground, background, 0.31)),
+    tertiary: ink(mix(foreground, background, 0.43)),
+    link: ink(pigment),
+    green: ink(toRGB(base.green)),
+    danger: ink(toRGB(base.danger)),
+  }
+}
+
+export function useProfilePalette(base: Palette, { cover, avatar, localCover, localAvatar, site }: ProfileArtwork & { site?: boolean }): ProfilePalette {
+  const coverUri = useOfflineImage(site ? null : artworkUri(cover, localCover))
+  const avatarUri = useOfflineImage(artworkUri(avatar, localAvatar))
+  const brand = useSiteColor(site ? avatarUri : undefined)
+  const coverAccent = useAccent(coverUri ?? null)
+  const avatarAccent = useAccent(!site && (!coverUri || coverAccent === null) ? avatarUri ?? null : null)
   const accent = coverAccent ?? avatarAccent
   const coverStatusBarStyle = coverAccent?.coverStatusBarStyle ?? 'light'
   return useMemo(() => {
+    if (site) return sitePalette(base, brand)
     if (!accent) return { ...base, coverStatusBarStyle }
     const foreground = toRGB(base.foreground)
     const baseSurface = toRGB(base.background)
@@ -252,7 +373,7 @@ export function useProfilePalette(base: Palette, { cover, avatar, localCover, lo
       green: readableInk(base.green),
       danger: readableInk(base.danger),
     }
-  }, [accent, base, coverStatusBarStyle])
+  }, [accent, base, brand, coverStatusBarStyle, site])
 }
 
 function svgDataUri(svg: string) {
@@ -319,6 +440,32 @@ export const ProfileAtmosphere = memo(function ProfileAtmosphere({ palette, thro
   </View>
 })
 
+export const SiteProfileAtmosphere = memo(function SiteProfileAtmosphere({ palette }: { palette: ProfilePalette }) {
+  const { siteAtmosphere, background } = palette
+  const source = useMemo(() => {
+    if (!siteAtmosphere) return
+    // Let the color recede in one area and reappear lower down, leading into the subscriber row.
+    const fields = [
+      { color: siteAtmosphere.wash, transform: 'translate(37 69) rotate(-17) scale(58 21)' },
+      { color: siteAtmosphere.primary, transform: 'translate(5 26) rotate(-26) scale(79 48)' },
+      { color: siteAtmosphere.secondary, transform: 'translate(96 49) rotate(23) scale(69 37)' },
+    ]
+    const stops = [[0, 0.98], [0.18, 0.95], [0.46, 0.72], [0.70, 0.35], [0.89, 0.08], [1, 0]]
+    const gradients = fields.map(({ color, transform }, index) =>
+      `<radialGradient id="site${index}" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="${transform}">
+        ${stops.map(([offset, opacity]) => `<stop offset="${offset}" stop-color="${color}" stop-opacity="${opacity}"/>`).join('')}
+      </radialGradient>`)
+    const layers = fields.map((_, index) => `<rect width="100" height="100" fill="url(#site${index})"/>`)
+    // All fields fall to zero before the lower edge. The final pixels exactly match the list surface.
+    return { uri: svgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" width="420" height="360"
+      viewBox="0 0 100 100" preserveAspectRatio="none"><defs>${gradients.join('')}</defs>
+      <rect width="100" height="100" fill="${background}"/>${layers.join('')}</svg>`) }
+  }, [background, siteAtmosphere])
+  return source ? <View pointerEvents="none" style={StyleSheet.absoluteFillObject}>
+    <Image accessible={false} source={source} style={StyleSheet.absoluteFill} contentFit="fill" cachePolicy="memory" />
+  </View> : null
+})
+
 function gradientSource(width: number, height: number, accent: Accent, overlay: boolean) {
   const colors = (value: string) => {
     const color = value.slice(0, 7)
@@ -368,8 +515,8 @@ export const ProfileCover = memo(function ProfileCover({
   const { width } = useWindowDimensions()
   const [failedImages, setFailedImages] = useState<string[]>([])
   const [picture, setPicture] = useState<{ uri: string; ratio: number }>()
-  const uploaded = artworkUri(cover, localCover)
-  const avatarUrl = artworkUri(avatar, localAvatar)
+  const uploaded = useOfflineImage(artworkUri(cover, localCover))
+  const avatarUrl = useOfflineImage(artworkUri(avatar, localAvatar))
   const image = [uploaded, avatarUrl].find((uri): uri is string => !!uri && !failedImages.includes(uri))
   const accent = useAccent(image ?? null) ?? fallback
   const baseGradient = useMemo(() => ({ uri: gradientSource(width, height, accent, false) }), [accent, height, width])

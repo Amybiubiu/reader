@@ -1,7 +1,8 @@
+import { useArticleActions } from '../learning/article-actions'
 import { memo, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { Animated, RefreshControl, StyleSheet, View, findNodeHandle, type FlatList, type ListRenderItem, type ScrollViewProps } from 'react-native'
 import type { Article } from '../lib/api'
-import { usePalette } from '../lib/state'
+import { usePalette, useSession } from '../lib/state'
 import { AccountArticleSkeleton, AccountEmpty, AccountListFooter, AccountLoading, AccountRetry } from './AccountListStates'
 import { ProfileBookmarkToolbar, type BookmarkMode, type ProfileBookmarkFolder } from './ProfileBookmarks'
 import { profileItemKey, useProfileActivityPage, type ProfileActivityStore, type ProfileItem, type ProfileTab } from './useProfileActivity'
@@ -29,6 +30,8 @@ type Props = {
   minHeight?: number
   paddingBottom: number
   fallbackPosts?: Article[]
+  offlinePosts?: boolean
+  own?: boolean
   disabled?: boolean
   placeholder?: ReactNode
   site?: boolean
@@ -55,15 +58,31 @@ function keyForRow(item: ProfileListItem) {
 
 export const ProfileActivityList = memo(function ProfileActivityList({
   tab, store, active, prepare, listRef, onScrollHostChange, initialOffset, onScroll, onScrollBeginDrag, onScrollEndDrag, onScrollSettled, onContentSizeChange,
-  header, headerHeight, minHeight, paddingBottom, fallbackPosts, disabled, placeholder, site, emptyLabel,
+  header, headerHeight, minHeight, paddingBottom, fallbackPosts, offlinePosts, own, disabled, placeholder, site, emptyLabel,
   saved, refreshing = false, onRefresh, refreshTint, renderItem,
 }: Props) {
   const { t } = useI18n()
   const { green } = usePalette()
-  const activity = useProfileActivityPage(store, tab, prepare && !disabled)
+  const usingOfflinePosts = !!offlinePosts && tab.id === 'posts' && !!fallbackPosts?.length
+  const activity = useProfileActivityPage(store, tab, prepare && !disabled && !usingOfflinePosts)
   const savedTab = tab.id === 'saved' ? saved : undefined
   const showingFolders = savedTab?.mode === 'folders'
-  const articleRows = activity.rows ?? (tab.id === 'posts' ? fallbackPosts : undefined) ?? emptyRows
+  const baseRows = (usingOfflinePosts ? fallbackPosts : activity.rows ?? (tab.id === 'posts' ? fallbackPosts : undefined)) ?? emptyRows
+  const { user } = useSession()
+  const actions = useArticleActions(own ? user?.userId : undefined)
+  const articleRows = useMemo(() => {
+    if (!own || (tab.id !== 'saved' && tab.id !== 'liked') || !actions.size) return baseRows
+    const rows = new Map(baseRows.map((row) => [keyForRow(row), row]))
+    const kind = tab.id === 'saved' ? 'bookmark' : 'vote'
+    for (const action of actions.values()) {
+      if (action.kind !== kind) continue
+      const key = profileItemKey(action.article)
+      if (action.value === true || action.value === 'like') {
+        if (!rows.has(key)) rows.set(key, action.article)
+      } else rows.delete(key)
+    }
+    return [...rows.values()]
+  }, [actions, baseRows, own, tab.id])
   const rows = disabled ? emptyRows : showingFolders ? savedTab.rows : articleRows
   const source = showingFolders ? savedTab : activity
   const { loading, error, retry } = source
@@ -89,7 +108,7 @@ export const ProfileActivityList = memo(function ProfileActivityList({
     if (error) return <AccountRetry compact title={t('加载失败', 'Couldn’t load content')} retry={retry} />
     return <AccountEmpty variant={showingFolders ? 'plain' : 'articles'}>{emptyLabel}</AccountEmpty>
   }, [disabled, emptyLabel, error, loading, placeholder, retry, showingFolders, site, t])
-  const paging = !showingFolders
+  const paging = !showingFolders && !usingOfflinePosts
   const listFooter = !disabled && count > 0 && (paging || !!error)
     ? <AccountListFooter loading={paging && activity.loading && !activity.refreshing}
       hasMore={!paging || activity.hasMore} onRetry={error ? retry : undefined} />
