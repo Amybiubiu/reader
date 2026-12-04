@@ -2,12 +2,13 @@ private final class ReedZoomSourceProxy {
   private weak var source: UIView?
   private var artwork: UIImage?
   private var overlay: UIImageView?
+  private weak var overlayWithCompletion: UIImageView?
 
   func view(for card: UIView, in host: UIView, coordinator: UIViewControllerTransitionCoordinator?) -> UIView? {
     guard card.isDescendant(of: host), !card.bounds.isEmpty else { return nil }
-    let frame = card.convert(card.bounds, to: host)
     if source === card, let overlay, overlay.superview === host {
-      overlay.frame = frame
+      // UIKit can ask more than once while dragging and settling the same zoom.
+      removeOnCompletion(overlay, coordinator: coordinator)
       return overlay
     }
 
@@ -29,24 +30,41 @@ private final class ReedZoomSourceProxy {
     // UIKit may conceal its zoom source during the animation. Give it the artwork
     // while the actual list card stays visible underneath.
     let proxy = UIImageView(image: artwork)
-    proxy.frame = frame
+    proxy.frame = card.convert(card.bounds, to: host)
     proxy.isUserInteractionEnabled = false
     proxy.accessibilityElementsHidden = true
     overlay?.removeFromSuperview()
     host.addSubview(proxy)
     overlay = proxy
-    coordinator?.animate(alongsideTransition: nil) { [weak self, weak proxy] _ in
-      if self?.overlay === proxy {
-        proxy?.removeFromSuperview()
-        self?.overlay = nil
-      }
-    }
+    removeOnCompletion(proxy, coordinator: coordinator)
     return proxy
   }
 
-  func clear() {
+  func clearAfterTransition(coordinator: UIViewControllerTransitionCoordinator?) {
+    if let overlay {
+      removeOnCompletion(overlay, coordinator: coordinator)
+      if overlayWithCompletion === overlay { return }
+    }
+    clear()
+  }
+
+  private func removeOnCompletion(_ proxy: UIImageView, coordinator: UIViewControllerTransitionCoordinator?) {
+    guard let coordinator, overlayWithCompletion !== proxy else { return }
+    overlayWithCompletion = proxy
+    let scheduled = coordinator.animate(alongsideTransition: nil) { [self, weak proxy] _ in
+      if let proxy, overlay === proxy {
+        proxy.removeFromSuperview()
+        overlay = nil
+        overlayWithCompletion = nil
+      }
+    }
+    if !scheduled { overlayWithCompletion = nil }
+  }
+
+  private func clear() {
     overlay?.removeFromSuperview()
     overlay = nil
+    overlayWithCompletion = nil
     source = nil
     artwork = nil
   }

@@ -193,9 +193,11 @@ if (previousLanding.includes('ReedZoomLandingView')) {
 
 // UIKit animates the detail; the proxy keeps the real card out of UIKit's source opacity changes.
 const sourceProxy = readFileSync(join(__dirname, 'ios', 'ReedZoomSourceProxy.swift'), 'utf8').trimEnd()
-const sourceProxyMember = '  private let reedZoomSourceProxy = ReedZoomSourceProxy()'
+const sourceProxyMember = `  private let reedZoomSourceProxy = ReedZoomSourceProxy()
+  private weak var configuredZoomController: UIViewController?
+  private var configuredZoomIdentifier: String?`
 const installedZoomHelpers = readFileSync(transition, 'utf8').match(
-  /^private (?:let reedArticleZoomInteraction|final class ReedZoom(?:ContentPan|ContentSwipe|SourceProxy))[\s\S]*?^  private let reed(?:ContentSwipe = ReedZoomContentSwipe\(\)(?:\n  private let reedZoomSourceProxy = ReedZoomSourceProxy\(\))?|ZoomSourceProxy = ReedZoomSourceProxy\(\))/m,
+  /^private (?:let reedArticleZoomInteraction|final class ReedZoom(?:ContentPan|ContentSwipe|SourceProxy))[\s\S]*?^  private let reed(?:ContentSwipe = ReedZoomContentSwipe\(\)(?:\n  private let reedZoomSourceProxy = ReedZoomSourceProxy\(\))?|ZoomSourceProxy = ReedZoomSourceProxy\(\)(?:\n  private weak var configuredZoomController: UIViewController\?\n  private var configuredZoomIdentifier: String\?)?)/m,
 )?.[0]
 patch(transition, zoomEnabler, `${sourceProxy}\n\n${zoomEnabler}\n${sourceProxyMember}`, installedZoomHelpers ?? zoomEnabler)
 
@@ -205,6 +207,30 @@ const customSwipeConfiguration = readFileSync(transition, 'utf8').match(
   /^      if #available\(iOS 18.0, \*\) \{\n        reedContentSwipe\.configure[^\n]*\n(?:[ \t]*(?:self\?|return|\})[^\n]*\n)*        let options = UIViewController\.Transition\.ZoomOptions\(\)/m,
 )?.[0]
 if (customSwipeConfiguration) patch(transition, customSwipeConfiguration, configureZoom)
+
+// Dismissal bounds can change as JS navigation focus changes during a pop.
+// Keep the same UIKit transition object until the source or controller changes.
+patch(transition, configureZoom, `      if #available(iOS 18.0, *) {
+        guard configuredZoomController !== controller || configuredZoomIdentifier != zoomTransitionSourceIdentifier else { return }
+        configuredZoomController = controller
+        configuredZoomIdentifier = zoomTransitionSourceIdentifier
+        let options = UIViewController.Transition.ZoomOptions()`)
+
+const staticDismissalOptions = `        // Only set up interactiveDismissShouldBegin when dismissalBoundsRect is set
+        // If dismissalBoundsRect is nil, don't set the callback - iOS uses default behavior
+        if let rect = self.dismissalBoundsRect {
+          options.interactiveDismissShouldBegin = { context in`
+const dynamicDismissalOptions = `        options.interactiveDismissShouldBegin = { [weak self] context in
+            guard let rect = self?.dismissalBoundsRect else { return true }`
+const dismissalEnd = `            return true
+          }
+        }
+        controller.preferredTransition = .zoom`
+const dynamicDismissalEnd = `            return true
+        }
+        controller.preferredTransition = .zoom`
+patch(transition, staticDismissalOptions, dynamicDismissalOptions)
+patch(transition, dismissalEnd, dynamicDismissalEnd)
 
 const previousZoomSource = `        controller.preferredTransition = .zoom(options: options) { _ in
           let sourceInfo = self.sourceRepository?.getSource(
@@ -263,9 +289,12 @@ const previousEnablerDidMove = [
       reedZoomSourceProxy.clear()
       reedContentSwipe.configure(controller: nil, bounds: nil)
     }`,
+  `    } else {
+      reedZoomSourceProxy.clear()
+    }`,
 ].map((cleanup) => enablerDidMove.replace('    }\n  }', `${cleanup}\n  }`))
 patch(transition, enablerDidMove, enablerDidMove.replace('    }\n  }', `    } else {
-      reedZoomSourceProxy.clear()
+      reedZoomSourceProxy.clearAfterTransition(coordinator: configuredZoomController?.transitionCoordinator)
     }
   }`), previousEnablerDidMove)
 
