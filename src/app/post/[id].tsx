@@ -1,8 +1,8 @@
 import { useIsFocused, usePreventRemove } from '@react-navigation/native'
 import * as Clipboard from 'expo-clipboard'
 import { Image } from 'expo-image'
-import { router, useFocusEffect, useLocalSearchParams, useNavigation, usePreventZoomTransitionDismissal } from 'expo-router'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, router, useFocusEffect, useLocalSearchParams, useNavigation, usePreventZoomTransitionDismissal } from 'expo-router'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert, Animated, BackHandler, I18nManager, Keyboard, Platform, Pressable, ScrollView,
   StyleSheet, TextInput, useWindowDimensions, View,
@@ -42,8 +42,8 @@ import { useNativeGlass } from '../../lib/useNativeGlass'
 import { useOptimisticDiscussion, type CommentTarget } from '../../lib/useOptimisticDiscussion'
 import { NativeBrowserTranslationView } from '../../lib/useBrowserTranslation'
 
-type Folder = { id: number; name: string }
 type PostParams = { id: string; recommId?: string; commentId?: string; comments?: string }
+type ArticleNotice = string | { text: string; bookmarkViewerId?: number }
 type TranslationMode = 'auto' | 'original' | 'requested' | 'translated'
 type TranslationReply = { articleId: number; viewerId?: number; attempt: number; title?: string; content?: string }
 type SavedSummary = { articleId: number; viewerId?: number; text?: string }
@@ -69,6 +69,7 @@ const headerRightInset = 16
 const headerActionGap = 6
 const headerControlSize = 32
 const headerControlInset = (backButtonSize - headerControlSize) / 2
+const zoomTargetHeight = 220
 
 function isChineseLanguage(language?: string) {
   return language === 'chinese' || /^(zh|yue)(-|$)/i.test(language ?? '')
@@ -153,13 +154,14 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const [scrolledPastAuthor, setScrolledPastAuthor] = useState(false)
   const [postMenu, setPostMenu] = useState<MenuAnchor>()
   const [commentMenu, setCommentMenu] = useState<MenuAnchor & { comment: Comment }>()
-  const [copyNotice, setCopyNotice] = useState('')
+  const [notice, setNotice] = useState<ArticleNotice>('')
   const [gallery, setGallery] = useState<ArticlePhotoSelection>()
   const [translationMode, setTranslationMode] = useState<TranslationMode>('auto')
   const [translationAttempt, setTranslationAttempt] = useState(0)
   const [translationReply, setTranslationReply] = useState<TranslationReply>()
   const [busy, setBusy] = useState(false)
   const reactionPending = useRef<AbortController | null>(null)
+  const bookmarkPending = useRef<AbortController | null>(null)
   const currentArticleId = useRef(id)
   currentArticleId.current = id
   const [summary, setSummary] = useState('')
@@ -197,7 +199,10 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const viewerId = user?.userId
   const activeViewer = useRef(viewerId)
   activeViewer.current = viewerId
-  useEffect(() => () => reactionPending.current?.abort(), [viewerId])
+  useEffect(() => () => {
+    reactionPending.current?.abort()
+    bookmarkPending.current?.abort()
+  }, [viewerId])
   useEffect(() => {
     if (composer && editorViewer.current !== viewerId) closeCommentEditor()
   }, [closeCommentEditor, composer, viewerId])
@@ -294,13 +299,16 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   const { visible: browserVisible, close: closeBrowser } = browserSheet
   const immersive = browserVisible && browserSheet.stop === 'minimized'
   const focused = useIsFocused()
-  // Keep the native zoom interactive while leaving normal reading gestures to the reader.
-  const backEdgeWidth = 38
-  const edgeSwipeBounds = I18nManager.isRTL
-    ? { minX: width - Math.max(backEdgeWidth, right), horizontalOnly: true }
-    : { maxX: Math.max(backEdgeWidth, left), horizontalOnly: true }
-  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: browserVisible || composer || gallery
-    ? { maxX: 0, maxY: 0 } : edgeSwipeBounds })
+  const swipeBackBlocked = browserVisible || composer || !!gallery
+  // The native zoom patch uses the bounded side to pick the horizontal back direction.
+  const swipeBounds = I18nManager.isRTL
+    ? { minX: 0, horizontalOnly: true }
+    : { maxX: width, horizontalOnly: true }
+  useLayoutEffect(() => {
+    if (Platform.OS === 'ios') navigation.setOptions({ gestureEnabled: !swipeBackBlocked })
+  }, [navigation, swipeBackBlocked])
+  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: swipeBackBlocked
+    ? { maxX: 0, maxY: 0 } : swipeBounds })
   usePreventRemove(browserVisible, closeBrowser)
   useEffect(() => {
     if (!focused || !preloadUrl || browserUrl || preloadedUrl === preloadUrl || waitingForAutoTranslation
@@ -375,10 +383,10 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
     }
   }, [locale, viewerId])
   useEffect(() => {
-    if (!copyNotice) return
-    const timer = setTimeout(() => setCopyNotice(''), 2000)
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(''), typeof notice === 'string' ? 2000 : 4000)
     return () => clearTimeout(timer)
-  }, [copyNotice])
+  }, [notice])
   useEffect(() => {
     if (!articleId || !lookupSummary || resolvedSummary) return
     const controller = new AbortController()
@@ -412,7 +420,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
     }
     if (translationMode === 'auto' || (translationMode === 'requested' && !translationPending)) {
       setTranslationMode(useTranslation ? 'translated' : 'original')
-      if (translationMode === 'requested' && !useTranslation) setCopyNotice(t('暂时无法翻译', 'Translation is currently unavailable'))
+      if (translationMode === 'requested' && !useTranslation) setNotice(t('暂时无法翻译', 'Translation is currently unavailable'))
     }
   }, [articleId, englishUI, t, translationMode, translationPending, useTranslation, waitingForAutoTranslation, waitingSummary])
   const reloadDetail = detail.reload
@@ -446,7 +454,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
         }
       })
       if (englishUI && !controller.signal.aborted && !generated.trim()) {
-        setCopyNotice(t('暂无摘要', 'No summary available'))
+        setNotice(t('暂无摘要', 'No summary available'))
       }
     } catch (error) { if (!controller.signal.aborted) Alert.alert(message(error, locale)) }
     finally {
@@ -571,7 +579,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
     try {
       const label = title && title.length > 40 ? title.slice(0, 40) + '...' : title
       await Clipboard.setStringAsync(`${label ? label + '\n' : ''}${origin}/reed/post/${id}`)
-      setCopyNotice(t('链接已复制', 'Link copied'))
+      setNotice(t('链接已复制', 'Link copied'))
       if (user) void api(`/article/${id}/share`, { method: 'POST', body: recommId ? { recommId } : {} }).catch(() => {})
     } catch (error) { Alert.alert(message(error, locale)) }
   }
@@ -609,17 +617,38 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   }
 
   async function bookmark() {
-    if (!resolved || !article || !requireUser() || busy) return
-    if (article.bookmarked) {
-      Alert.alert(t('取消收藏', 'Remove bookmark'), undefined, [{ text: t('取消', 'Cancel'), style: 'cancel' }, { text: t('取消收藏', 'Remove bookmark'), style: 'destructive', onPress: () => void mutate(`/bookmarks/${id}`, undefined, 'DELETE') }])
-      return
-    }
+    if (!article || busy || bookmarkPending.current || !requireUser()) return
+    const controller = new AbortController()
+    bookmarkPending.current = controller
+    setBusy(true)
+    setNotice('')
+    const { articleId, bookmarked: previous } = article
+    const bookmarked = !previous
+    const setBookmarked = (value?: boolean) => detail.setValue((current) => current?.article.articleId === articleId
+      ? { ...current, article: { ...current.article, bookmarked: value } } : current)
+    setBookmarked(bookmarked)
     try {
-      const folders = await api<Folder[]>('/bookmarks/names')
-      if (!folders?.length) { await mutate(`/bookmarks/${id}`, { folderIds: [], recommId }, 'PUT'); return }
-      verifyBookmark.current = true
-      router.push({ pathname: '/bookmark-folder', params: { articleId: id, recommId } })
-    } catch (error) { Alert.alert(message(error, locale)) }
+      assertSuccess(await api(`/bookmarks/${articleId}`, {
+        method: bookmarked ? 'PUT' : 'DELETE', body: bookmarked ? { folderIds: [], recommId } : undefined,
+        signal: controller.signal,
+      }))
+      if (bookmarked && !controller.signal.aborted && activeViewer.current === viewerId) {
+        setNotice({ text: t('已收藏', 'Bookmarked'), bookmarkViewerId: viewerId })
+      }
+    } catch (error) {
+      if (controller.signal.aborted || activeViewer.current !== viewerId) return
+      setBookmarked(previous)
+      Alert.alert(message(error, locale))
+    } finally {
+      bookmarkPending.current = null
+      setBusy(false)
+    }
+  }
+
+  function chooseBookmarkFolder() {
+    setNotice('')
+    verifyBookmark.current = true
+    router.push({ pathname: '/bookmark-folder', params: { articleId: id, recommId } })
   }
 
   function openOriginal() {
@@ -669,7 +698,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
         if (composerSession.current !== session && editorKey.current === key && editorViewer.current === viewerId) setDraft(draft)
       }
       setPosted((current) => current?.localId === send.localId ? undefined : current)
-      setCopyNotice(restored ? t('评论发送失败，草稿已保留', 'Comment could not be sent. Your draft was kept.')
+      setNotice(restored ? t('评论发送失败，草稿已保留', 'Comment could not be sent. Your draft was kept.')
         : t('评论发送失败', 'Comment could not be sent'))
     })
   }
@@ -679,7 +708,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
     const actions: MenuAction[] = [{
       label: t('复制', 'Copy'), symbol: 'doc.on.doc',
       run: () => void Clipboard.setStringAsync(comment.mod === 'rejected' ? t('该评论因违规已被隐藏', 'This comment was hidden for violating the rules') : comment.content)
-        .then(() => setCopyNotice(t('评论已复制', 'Comment copied')))
+        .then(() => setNotice(t('评论已复制', 'Comment copied')))
         .catch((error) => Alert.alert(message(error, locale))),
     }]
     if (comment.userId === user?.userId) {
@@ -749,7 +778,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
       run: () => { if (requireUser()) router.push({ pathname: '/report', params: { articleId: id } }) } }] : []),
     ...(rejected && resolved && (ownPost || user?.isAdmin) ? [{ label: t('申诉', 'Appeal'), symbol: 'exclamationmark.bubble',
       run: () => void mutate('/report/appeal/article', { articleId: available.articleId, reason: '申诉' },
-        'POST', () => setCopyNotice(t('申诉已提交，预计一周内处理', 'Appeal submitted. Review usually takes up to one week.'))) }] : []),
+        'POST', () => setNotice(t('申诉已提交，预计一周内处理', 'Appeal submitted. Review usually takes up to one week.'))) }] : []),
   ] : []
   const menuIcon = <MenuGlyph />
   const immersiveAuthorControl = <Pressable accessibilityRole="button" disabled={!authorId}
@@ -806,7 +835,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   </View>
   const bookmarkControl = !!article && <Pressable testID="article-bookmark" accessibilityRole="button"
     accessibilityLabel={article.bookmarked ? t('取消收藏', 'Remove bookmark') : t('收藏', 'Bookmark')}
-    accessibilityState={{ selected: !!article.bookmarked }} onPress={() => void bookmark()} style={styles.headerBookmark}>
+    accessibilityState={{ selected: !!article.bookmarked, disabled: busy }} disabled={busy} onPress={() => void bookmark()} style={styles.headerBookmark}>
     {({ pressed }) => <>
       {glass ? <GlassControlSurface radius={headerControlSize / 2} style={styles.bookmarkSurface} pressed={pressed} />
         : <View pointerEvents="none" style={[styles.bookmarkSurface, {
@@ -886,6 +915,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   </Animated.View> : null
 
   const ArticleEdge = glass ? SystemHomeScrollEdge : null
+  const canChooseBookmarkFolder = typeof notice !== 'string' && notice.bookmarkViewerId === viewerId && !!article?.bookmarked
+  const noticeText = typeof notice === 'string' ? notice : canChooseBookmarkFolder ? notice.text : ''
   const headerStyle = [styles.top, { paddingTop: top }]
   const header = <View pointerEvents="box-none" style={[styles.headerRow, { paddingLeft: backButtonInset + left, paddingRight: headerRightInset + right }]}>
     <BackButton onPress={browserVisible ? closeBrowser : composer ? closeCommentEditor : back} />
@@ -907,6 +938,12 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
   </View>
 
   return <Page>
+    <Link.AppleZoomTarget>
+      {/* Align the zoom near the title so a lower feed card travels up into the article. */}
+      <View collapsable={false} pointerEvents="none" style={[styles.zoomTarget, {
+        top: headerInset, height: Math.max(1, Math.min(zoomTargetHeight, height - headerInset - bottom)),
+      }]} />
+    </Link.AppleZoomTarget>
     {mountedBrowserUrl && <OriginalArticleBrowser key={`${id}:${mountedBrowserUrl}`} url={mountedBrowserUrl}
       sheetTop={browserSheet.y} sheetTranslation={browserSheet.position} collapsedTop={browserSheet.collapsedTop}
       minimizedTop={browserSheet.minimizedTop} visible={!!browserUrl && browserVisible}
@@ -1046,7 +1083,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
             localKeys={discussion.keys}
             hasLabels={!!article.labels?.length} onReply={openComposer}
             onLike={(comment) => {
-              if (requireUser()) void discussion.toggleLike(comment).then((result) => { if (result) setCopyNotice(message(result.error, locale)) })
+              if (requireUser()) void discussion.toggleLike(comment).then((result) => { if (result) setNotice(message(result.error, locale)) })
             }}
             onMenu={(comment, anchor) => setCommentMenu({ comment, ...anchor })} menuActions={commentActions}
             onLayout={(event) => {
@@ -1087,8 +1124,14 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
         </Pressable>
       </View>
     </View>}
-    {!!copyNotice && <View pointerEvents="none" style={styles.noticeContainer}>
-      <Text accessibilityRole="alert" style={styles.notice}>{copyNotice}</Text>
+    {!!noticeText && <View pointerEvents={canChooseBookmarkFolder ? 'box-none' : 'none'}
+      style={canChooseBookmarkFolder ? [styles.bottomNoticeContainer, { bottom: footerHeight + 12 }] : styles.noticeContainer}>
+      <View style={[styles.notice, canChooseBookmarkFolder && styles.bookmarkNotice]}>
+        <Text accessibilityRole="alert" style={styles.noticeText}>{noticeText}</Text>
+        {canChooseBookmarkFolder && <Pressable accessibilityRole="button" onPress={chooseBookmarkFolder} hitSlop={8}>
+          <Text style={[styles.noticeText, styles.noticeAction]}>{t('添加到收藏夹', 'Add to folder')}</Text>
+        </Pressable>}
+      </View>
     </View>}
     {gallery && <ArticlePhotoViewer selection={gallery} onClose={() => setGallery(undefined)} />}
     </Animated.View>
@@ -1132,6 +1175,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, pref
 
 const styles = StyleSheet.create({
   sheet: { ...StyleSheet.absoluteFillObject },
+  zoomTarget: { position: 'absolute', left: 0, right: 0 },
   sheetContent: { flex: 1 },
   grabberPosition: { position: 'absolute', top: 0, left: 0, right: 0 },
   grabberTarget: { height: 18, paddingTop: 10, alignItems: 'center' },
@@ -1200,6 +1244,9 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous', alignItems: 'center', justifyContent: 'center' },
   sendLabel: { fontSize: 15, fontWeight: '600' },
   noticeContainer: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', alignItems: 'center' },
-  notice: { color: '#fff', backgroundColor: '#000b', borderRadius: 8, overflow: 'hidden',
-    paddingVertical: 8, paddingHorizontal: 12, fontSize: 14, lineHeight: 20 },
+  bottomNoticeContainer: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+  notice: { backgroundColor: '#000b', borderRadius: 8, overflow: 'hidden', paddingVertical: 8, paddingHorizontal: 12 },
+  bookmarkNotice: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'center', maxWidth: '90%' },
+  noticeText: { color: '#fff', fontSize: 14, lineHeight: 20 },
+  noticeAction: { fontWeight: '600', textDecorationLine: 'underline' },
 })

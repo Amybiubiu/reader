@@ -61,7 +61,7 @@ function AppNavigation() {
       }}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="my" options={{ headerShown: false, fullScreenGestureEnabled: false }} />
-        <Stack.Screen name="post/[id]" options={{ headerShown: false, fullScreenGestureEnabled: false }} />
+        <Stack.Screen name="post/[id]" options={{ headerShown: false, fullScreenGestureEnabled: true }} />
         <Stack.Screen name="reading/index" options={{ title: t('离线阅读', 'Offline reading') }} />
         <Stack.Screen name="reading/[id]" options={{ title: t('阅读', 'Reader') }} />
         <Stack.Screen name="reader-appearance" options={{
