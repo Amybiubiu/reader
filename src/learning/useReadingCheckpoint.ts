@@ -3,6 +3,7 @@ import { useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 import { emptyDailyReading, readingDay } from './reading-goal'
+import { getReadingResetRevision } from './reading-reset'
 import type { ReadingCompletion, ReadingLocation, ReadingProgress, ReadingStore } from './reading-types'
 
 type Position = { location: ReadingLocation; progress: number; visible: number }
@@ -10,6 +11,7 @@ const completionReadingMs = 2000
 
 export function useReadingCheckpoint(articleId: string, store: ReadingStore | undefined, initialProgress: ReadingProgress | null, reading = true, goalWords?: number) {
   const session = useRef<string>(undefined)
+  const resetRevision = useRef(getReadingResetRevision())
   const [failed, setFailed] = useState(false)
   const [livePercent, setLivePercent] = useState<number>()
   const [daily, setDaily] = useState(emptyDailyReading)
@@ -43,7 +45,8 @@ export function useReadingCheckpoint(articleId: string, store: ReadingStore | un
     const eligible = goalWords !== undefined && (elapsedMs >= completionReadingMs || (finished && !initialProgress?.finished))
     try {
       const result = store.saveCheckpoint({
-        articleId, sessionId: session.current ??= randomUUID(), revision: ++revision.current, location: current.location,
+        articleId, sessionId: session.current ??= randomUUID(), revision: ++revision.current,
+        resetRevision: resetRevision.current, location: current.location,
         progress: persistedProgress, elapsedMs, finished, updatedAt,
         daily: eligible ? { day, fromWord: Math.floor(goalWords * dailyStart.current.progress),
           toWord: Math.floor(goalWords * current.visible),

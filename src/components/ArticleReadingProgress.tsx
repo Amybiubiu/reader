@@ -31,24 +31,25 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ dai
   const replayCount = useRef(0)
   const [replay, setReplay] = useState<number>()
   const goalReached = daily.checkedIn
-  const target = Math.min(1, Math.max(daily.articles / dailyArticleGoal, daily.words / dailyWordGoal))
-  const [fill] = useState(() => new Animated.Value(target))
+  const progress = Math.max(0, Math.min(100, articlePercent))
+  const [fill] = useState(() => new Animated.Value(progress / 100))
   useEffect(() => {
     if (reduceMotion) {
-      fill.setValue(target)
+      fill.setValue(progress / 100)
       return
     }
     const animation = Animated.timing(fill, {
-      toValue: target, duration: 220, easing: Easing.out(Easing.poly(4)),
+      toValue: progress / 100, duration: 220, easing: Easing.out(Easing.poly(4)),
       useNativeDriver: Platform.OS !== 'web', isInteraction: false,
     })
     animation.start()
     return () => animation.stop()
-  }, [fill, target, reduceMotion])
+  }, [fill, progress, reduceMotion])
   const firstHalf = fill.interpolate({ inputRange: [0, 0.5], outputRange: ['0deg', '180deg'], extrapolate: 'clamp' })
   const secondHalf = fill.interpolate({ inputRange: [0.5, 1], outputRange: ['0deg', '180deg'], extrapolate: 'clamp' })
-  const percentage = formatNumber(target, { style: 'percent' })
-  const articlePercentage = formatNumber(articlePercent / 100, { style: 'percent' })
+  const dailyProgress = Math.min(1, Math.max(daily.articles / dailyArticleGoal, daily.words / dailyWordGoal))
+  const dailyPercentage = formatNumber(dailyProgress, { style: 'percent' })
+  const articlePercentage = formatNumber(progress / 100, { style: 'percent' })
   const seconds = Math.floor(durationMs / 1000)
   const duration = t(`${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`, `${Math.floor(seconds / 60)}m ${seconds % 60}s`)
   const close = () => {
@@ -62,10 +63,10 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ dai
 
   return <>
     <Pressable ref={control} testID="article-reading-progress" accessibilityRole="button" style={style}
-      accessibilityLabel={t('今日阅读进度', 'Daily reading progress')}
+      accessibilityLabel={t('本文阅读进度', 'Article reading progress')}
       accessibilityState={{ expanded: !!anchor }}
       accessibilityHint={t('查看今天的阅读目标', 'Shows today’s reading goal')}
-      accessibilityValue={{ min: 0, max: 100, now: Math.floor(target * 100), text: percentage }}
+      accessibilityValue={{ min: 0, max: 100, now: progress, text: articlePercentage }}
       onPress={() => control.current?.measureInWindow((x, y, w, h) => {
         setAnchor({ x, y, width: w, height: h })
         if (goalReached) playCelebration()
@@ -101,7 +102,7 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ dai
       }]}>
         <View style={styles.heading}>
           <Text accessibilityRole="header" style={[styles.title, { color: ink }]}>{t('今日阅读', 'Today’s Reading')}</Text>
-          <Text style={[styles.metric, { color: secondary }]}>{daily.checkedIn ? t('已打卡', 'Goal reached') : percentage}</Text>
+          <Text style={[styles.metric, { color: secondary }]}>{goalReached ? t('已打卡', 'Goal reached') : dailyPercentage}</Text>
         </View>
         <View style={styles.row}>
           <Text style={{ color: ink }}>{t('已读完文章', 'Articles finished')}</Text>

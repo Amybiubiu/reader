@@ -5,6 +5,7 @@ import { offlineTodayDetails, offlineTodayItems } from './offline-seed'
 import { articleIdForReadingId, normalizeVocabularyWord, postReadingId, type FeedSnapshot } from './post-reading'
 import type { ReadingCompletion, ReadingProgress, ReadingStore, VocabularySentence, VocabularyTerm, VocabularyWord } from './reading-types'
 import { dailyArticleGoal, dailyWordGoal, readingDay, type DailyReadingProgress } from './reading-goal'
+import { getReadingResetRevision, notifyReadingReset } from './reading-reset'
 import { learningSchema, offlinePostSchema, readingCheckinSchema, readingDailyGoalSchema, vocabularySelectionSchema } from './schema'
 import { vocabularyContexts, vocabularySentenceId, vocabularyTerm } from './vocabulary-context'
 
@@ -307,7 +308,17 @@ export function createReadingStore(db: ReadingDatabase): ReadingStore {
     getDailyReadingProgress() {
       return dailyReadingProgress(db, readingDay())
     },
+    clearReadingProgress() {
+      write(() => {
+        db.runSync('DELETE FROM learning_progress WHERE user_id = ?', localReader)
+        db.runSync("DELETE FROM learning_events WHERE user_id = ? AND name = 'reading_checkpoint'", localReader)
+        db.execSync('DELETE FROM reading_daily_articles; DELETE FROM reading_checkins;')
+      })
+      notifyReadingReset()
+    },
     saveCheckpoint(checkpoint) {
+      // A reader still mounted behind Settings may try to flush its former position on unmount.
+      if (checkpoint.resetRevision !== getReadingResetRevision()) return
       const { articleId, sessionId, revision, location, progress, finished, updatedAt, daily } = checkpoint
       const { offsetY, paragraph, fraction, layoutKey } = location
       const eventId = `reading:${JSON.stringify([articleId, sessionId])}`

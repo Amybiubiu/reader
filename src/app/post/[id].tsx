@@ -3,7 +3,7 @@ import * as Clipboard from 'expo-clipboard'
 import { randomUUID } from 'expo-crypto'
 import { Image } from 'expo-image'
 import { Link, router, useFocusEffect, useLocalSearchParams, useNavigation, usePreventZoomTransitionDismissal } from 'expo-router'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Alert, Animated, BackHandler, I18nManager, Keyboard, Platform, Pressable, ScrollView,
   StyleSheet, TextInput, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent,
@@ -31,6 +31,7 @@ import { Avatar, MenuGlyph, Page, Text, back, openUrl } from '../../components/u
 import { articles } from '../../learning/articles'
 import { chineseDefinitionForWord, isVocabularySelection, normalizeVocabularyWord, postReadingId, type PostFeed, type PostWordHit } from '../../learning/post-reading'
 import { readingWordCount } from '../../learning/reading-goal'
+import { getReadingResetRevision, subscribeToReadingReset } from '../../learning/reading-reset'
 import type { VocabularySentence } from '../../learning/reading-types'
 import { vocabularyContexts, vocabularyPassage, vocabularySentenceId, vocabularyTerm } from '../../learning/vocabulary-context'
 import { usePostDetail } from '../../learning/usePostDetail'
@@ -101,7 +102,9 @@ function readingTextVersion(text: string) {
 export default function Post() {
   const params = useLocalSearchParams<PostParams>()
   const { preferences } = useReadingPreferences()
-  return <ArticleScreen key={JSON.stringify([params.id, params.word, params.character])} {...params} preferences={preferences} />
+  const readingResetRevision = useSyncExternalStore(subscribeToReadingReset, getReadingResetRevision, getReadingResetRevision)
+  return <ArticleScreen key={JSON.stringify([params.id, params.word, params.character, readingResetRevision])}
+    {...params} preferences={preferences} />
 }
 
 function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed, articleFade,

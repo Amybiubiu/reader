@@ -21,6 +21,7 @@ export type ReadingCheckpoint = {
   articleId: string
   sessionId: string
   revision: number
+  resetRevision: number
   location: ReadingLocation
   progress: number
   elapsedMs: number
@@ -78,5 +79,6 @@ export type ReadingStore = {
   saveWord(operationId: string, word: NewVocabularyWord): void
   deleteWord(operationId: string, normalizedWord: string): void
   getDailyReadingProgress(): DailyReadingProgress
+  clearReadingProgress(): void
   saveCheckpoint(checkpoint: ReadingCheckpoint): { daily: DailyReadingProgress; completion?: ReadingCompletion } | undefined
 }
