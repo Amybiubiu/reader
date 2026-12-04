@@ -34,12 +34,15 @@ const readerModule = Platform.OS === 'ios'
     keyboardDockAvailable?: boolean
     supportsReadingFontStyles?: boolean
     supportsVocabularySelection?: boolean
+    supportsSelectionMenuTap?: boolean
     supportsArticleWebSelectionMenu?: boolean
     supportsSentenceTranslation?: boolean
     isVocabularyWord?: (text: string) => boolean
   }>('ReedReaderText') : null
 const NativeView = readerModule?.available === true ? requireNativeViewManager<NativeViewProps>('ReedReaderText') : null
 export const supportsArticleWebSelectionMenu = readerModule?.supportsArticleWebSelectionMenu === true
+export const NativeArticleSelectionMenu = readerModule?.supportsSelectionMenuTap === true
+  ? requireNativeViewManager<ViewProps>('ReedReaderText', 'SelectionMenu') : null
 
 export function isSingleVocabularyWord(text: string) {
   if (!/\p{Script=Han}/u.test(text)) return true

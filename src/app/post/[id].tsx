@@ -377,14 +377,6 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     if (!canRead || showingSummary) setVocabularyTranslation(undefined)
   }, [canRead, showingSummary])
   const wordCount = useMemo(() => readingWordCount(originalText, originalBody.html), [originalText, originalBody.html])
-  const checkpoint = useReadingCheckpoint(readingId, store, reading.data?.progress ?? null, canRead, showingSummary ? undefined : wordCount)
-  const { record, flush, dismissCompletion } = checkpoint
-  useEffect(() => {
-    if (!focused) dismissCompletion()
-  }, [dismissCompletion, focused])
-  useEffect(() => {
-    if (checkpoint.failed) setNotice(t('阅读进度保存失败', 'Couldn’t save reading progress'))
-  }, [checkpoint.failed, t])
   const bodyVersion = useMemo(() => readingTextVersion(content ?? bodyHtml), [bodyHtml, content])
   const commentEntry = (Number(commentId) > 0 || jumpToComments === '1') && !word
   const wordRoute = useMemo(() => {
@@ -415,12 +407,25 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     return { bodyTop, bodyHeight, viewportHeight: scrollHeight, headerInset, footerInset, contentHeight: readingContentHeight, key }
   }, [awaitingEdition, bodyVersion, contentWidth, footerInset, hasBody, headerInset, lineHeight, matchingBody,
     paragraphSpacing, readerScale, readingContentHeight, readingEdition, readingTypography, scrollHeight, sectionFrame, summaryLoading])
+  // Only the text below the first viewport counts. Comments can scroll even when the whole article fits.
+  const tracksReadingProgress = !!(hasBody && readingLayout && readingLayout.bodyTop + readingLayout.bodyHeight
+    > readingLayout.viewportHeight - readingLayout.footerInset + 1)
+  const showReadingProgress = !!article && !!store && tracksReadingProgress
+  const checkpoint = useReadingCheckpoint(readingId, tracksReadingProgress ? store : undefined, reading.data?.progress ?? null,
+    canRead && tracksReadingProgress, showingSummary ? undefined : wordCount)
+  const { record, flush, dismissCompletion } = checkpoint
+  useEffect(() => {
+    if (!focused || !tracksReadingProgress) dismissCompletion()
+  }, [dismissCompletion, focused, tracksReadingProgress])
+  useEffect(() => {
+    if (checkpoint.failed) setNotice(t('阅读进度保存失败', 'Couldn’t save reading progress'))
+  }, [checkpoint.failed, t])
   const saveReadingOffset = useCallback((offset: number) => {
-    if (!canRead || !hasBody || !readingLayout || !store) return
+    if (!canRead || !tracksReadingProgress || !readingLayout || !store) return
     if (commentEntry && offset + headerInset >= readingLayout.bodyTop + readingLayout.bodyHeight) return
     const { position, progress } = postReadingPosition(offset, readingLayout)
     record(position, progress)
-  }, [canRead, commentEntry, hasBody, headerInset, readingLayout, record, store])
+  }, [canRead, commentEntry, headerInset, readingLayout, record, store, tracksReadingProgress])
   useEffect(() => {
     if (!readingLayout || !canRead || (!reading.data && !wordRoute) || initialReadingPosition.current
       || (commentEntry && !readerDragged.current)
@@ -433,7 +438,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         const offset = readerDragged.current ? scrollOffset.current : wordRoute
           ? readingScrollOffset(readingLayout.bodyTop + (sourceY ?? wordRoute.offset ?? readingLayout.bodyHeight * wordRoute.legacyFraction)
             - headerInset - 12, readingLayout)
-          : resumePostReading(reading.data?.progress?.location, readingLayout, numericId)
+          : tracksReadingProgress ? resumePostReading(reading.data?.progress?.location, readingLayout, numericId) : 0
         if (Math.abs(offset - scrollOffset.current) > 0.5) {
           expectedOffset.current = offset
           scroll.current.scrollTo({ y: offset, animated: false })
@@ -449,7 +454,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       if (frame !== undefined) cancelAnimationFrame(frame)
     }
   }, [canRead, commentEntry, headerInset, numericId, reading.data, readingEdition, readingLayout, resumeEdition,
-    saveReadingOffset, sourceY, wordRoute])
+    saveReadingOffset, sourceY, tracksReadingProgress, wordRoute])
   useEffect(() => {
     if (initialReadingPosition.current && expectedOffset.current === undefined) saveReadingOffset(scrollOffset.current)
   }, [saveReadingOffset])
@@ -1168,7 +1173,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     {hasPinnedAuthor && <Animated.View pointerEvents={showPinnedAuthor ? 'box-none' : 'none'}
       accessibilityElementsHidden={!showPinnedAuthor}
       importantForAccessibility={showPinnedAuthor ? 'auto' : 'no-hide-descendants'}
-      style={[styles.pinnedAuthorSlot, { left: pinnedAuthorInset, right: pinnedAuthorInset + (store && article ? backButtonSize + headerActionGap : 0), opacity: pinnedAuthorOpacity }]}>
+      style={[styles.pinnedAuthorSlot, { left: pinnedAuthorInset, right: pinnedAuthorInset + (showReadingProgress ? backButtonSize + headerActionGap : 0), opacity: pinnedAuthorOpacity }]}>
       <Pressable testID="article-pinned-author" accessibilityRole={authorId ? 'button' : undefined}
         accessibilityLabel={authorDisplayName} disabled={!authorId} onPress={openAuthor}
         style={({ pressed }) => [styles.pinnedAuthor, pressed && styles.fadePressed]}>
@@ -1177,7 +1182,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       </Pressable>
     </Animated.View>}
     <View pointerEvents="box-none" style={styles.headerActions}>
-      {!!article && !!store && <ArticleReadingProgress daily={checkpoint.daily} articlePercent={checkpoint.percent}
+      {showReadingProgress && <ArticleReadingProgress daily={checkpoint.daily} articlePercent={checkpoint.percent}
         durationMs={checkpoint.durationMs} style={styles.headerBookmark}
         surface={(pressed) => glass
           ? <GlassControlSurface radius={headerControlSize / 2} style={styles.bookmarkSurface} pressed={pressed} />
@@ -1455,7 +1460,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         openVocabularySheet(request.word && translation ? { ...request, meaning: translation } : { ...request, translation })
       }
     }} />}
-  {focused && checkpoint.celebration && <ArticleReadingCelebration celebration={checkpoint.celebration}
+  {showReadingProgress && focused && checkpoint.celebration && <ArticleReadingCelebration celebration={checkpoint.celebration}
     onDone={dismissCompletion} />}
   </Page>
 }

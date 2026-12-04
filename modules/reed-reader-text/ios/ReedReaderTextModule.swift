@@ -1,3 +1,4 @@
+import BrowserEngineKit
 import CoreText
 import ExpoModulesCore
 import NaturalLanguage
@@ -35,7 +36,10 @@ public final class ReedReaderTextModule: Module {
       if #available(iOS 16.0, *) { return true }
       return false
     }
-
+    Constant("supportsSelectionMenuTap") {
+      if #available(iOS 16.0, *) { return true }
+      return false
+    }
     Constant("supportsArticleWebSelectionMenu") {
       if #available(iOS 16.0, *) { return true }
       return false
@@ -79,6 +83,10 @@ public final class ReedReaderTextModule: Module {
       ViewName("KeyboardDock")
     }
 
+    View(ReedSelectionMenuView.self) {
+      ViewName("SelectionMenu")
+    }
+
     View(ReedSentenceTranslationView.self) {
       ViewName("SentenceTranslation")
       Events("onTranslationResult")
@@ -86,6 +94,81 @@ public final class ReedReaderTextModule: Module {
         view.translate(request)
       }
     }
+  }
+}
+
+final class ReedSelectionMenuView: ExpoView, UIGestureRecognizerDelegate {
+  private lazy var selectionTap = UITapGestureRecognizer(target: self, action: #selector(showSelectionMenu(_:)))
+  private weak var selectionInput: (UIView & UITextInput)?
+  private weak var selectionMenu: (any UIInteraction)?
+  private var textViewMenu: (any UIInteraction)?
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    guard #available(iOS 16.0, *) else { return }
+    textViewMenu = UIEditMenuInteraction(delegate: self)
+    selectionTap.delaysTouchesBegan = true
+    selectionTap.delegate = self
+    addGestureRecognizer(selectionTap)
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    guard #available(iOS 16.0, *) else { return false }
+    selectionInput = nil
+    selectionMenu = nil
+    var view = touch.view
+    while let candidate = view, candidate !== self {
+      if let input = candidate as? (UIView & UITextInput), let range = input.selectedTextRange, !range.isEmpty {
+        let point = touch.location(in: input.textInputView ?? input)
+        guard input.selectionRects(for: range).contains(where: { $0.rect.contains(point) }),
+              let menu = menuInteraction(in: input) else { return false }
+        selectionInput = input
+        selectionMenu = menu
+        return true
+      }
+      view = candidate.superview
+    }
+    return false
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                         shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard gestureRecognizer === selectionTap, let input = selectionInput,
+          let otherTap = otherGestureRecognizer as? UITapGestureRecognizer, let view = otherTap.view else { return false }
+    // Give the selected-text tap priority over the text view's own tap that would clear the selection.
+    return view === input || view.isDescendant(of: input)
+  }
+
+  @available(iOS 16.0, *)
+  private func menuInteraction(in input: UIView & UITextInput) -> (any UIInteraction)? {
+    if input is UITextView { return textViewMenu }
+    let coordinateView = input.textInputView ?? input
+    let interactions = input.interactions + (coordinateView === input ? [] : coordinateView.interactions)
+    if #available(iOS 17.4, *), let browserInteraction = interactions.first(where: { $0 is BETextInteraction }) {
+      return browserInteraction
+    }
+    return interactions.first { $0 is UIEditMenuInteraction }
+  }
+
+  @objc private func showSelectionMenu(_ tap: UITapGestureRecognizer) {
+    guard #available(iOS 16.0, *), let input = selectionInput,
+          let range = input.selectedTextRange, !range.isEmpty, let menu = selectionMenu else { return }
+    if #available(iOS 17.4, *), let browserMenu = menu as? BETextInteraction {
+      browserMenu.presentEditMenuForSelection()
+    } else if let editMenu = menu as? UIEditMenuInteraction {
+      if editMenu === textViewMenu && editMenu.view !== input { input.addInteraction(editMenu) }
+      guard let view = editMenu.view else { return }
+      editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: tap.location(in: view)))
+    }
+  }
+}
+
+@available(iOS 16.0, *)
+extension ReedSelectionMenuView: UIEditMenuInteractionDelegate {
+  func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                           suggestedActions: [UIMenuElement]) -> UIMenu? {
+    guard let input = selectionInput as? UITextView, input.selectedRange.length > 0 else { return nil }
+    return input.delegate?.textView?(input, editMenuForTextIn: input.selectedRange, suggestedActions: suggestedActions)
   }
 }
 

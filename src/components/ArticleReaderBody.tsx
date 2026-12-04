@@ -11,7 +11,7 @@ import { useI18n } from '../lib/i18n'
 import { chineseReadingSerifAsset, readingTextStyle, useReadingSerifFallback, type ReadingFontStyle } from '../lib/reading-preferences'
 import { useReduceMotion } from './AnchoredMenu'
 import { ArticleBodySkeleton } from './ArticleDetailState'
-import { NativeArticleText, canRenderNativeArticleText, supportsArticleWebSelectionMenu } from './NativeArticleText'
+import { NativeArticleSelectionMenu, NativeArticleText, canRenderNativeArticleText, supportsArticleWebSelectionMenu } from './NativeArticleText'
 import { Text } from './ui'
 
 const likeAnimation = require('../../assets/reed/animations/article-like.webp')
@@ -313,7 +313,8 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   const reactAt = (point: { x: number; y: number }) => {
     if (onDoubleTap() && !reducedMotion) setReaction(point)
   }
-  return <View style={{ backgroundColor: background }}
+  const ReaderView = lookupEnabled && NativeArticleSelectionMenu ? NativeArticleSelectionMenu : View
+  return <ReaderView style={{ backgroundColor: background }}
     onLayout={failed ? (event) => onHeight(event.nativeEvent.layout.height) : undefined}>
     {!ready && !failed && <ArticleBodySkeleton />}
     {failed && (fallback ?? paragraphs.map((paragraph, index) => <Text key={index} selectable allowFontScaling={false} lineBreakStrategyIOS="standard"
@@ -377,7 +378,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
       importantForAccessibility="no-hide-descendants" style={[styles.reaction, { left: reaction.x - 75, top: reaction.y - 69 }]}>
       <Image source={likeAnimation} autoplay contentFit="fill" style={StyleSheet.absoluteFill} />
     </View>}
-  </View>
+  </ReaderView>
 }
 
 const styles = StyleSheet.create({
