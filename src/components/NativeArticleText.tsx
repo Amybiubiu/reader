@@ -19,8 +19,7 @@ type NativeTextDocument = {
 }
 interface NativeViewProps extends ViewProps {
   document: NativeTextDocument
-  lookupTitle?: string
-  manageWordTitle?: string
+  lookupEnabled?: boolean
   savedWords?: readonly string[]
   wordAnchor?: Pick<PostWordHit, 'word' | 'character'>
   onContentHeightChange: (event: NativeSyntheticEvent<{ height: number }>) => void
@@ -34,19 +33,18 @@ const readerModule = Platform.OS === 'ios'
     available: boolean
     keyboardDockAvailable?: boolean
     supportsReadingFontStyles?: boolean
-    supportsWordLookup?: boolean
-    supportsVocabularyHighlights?: boolean
+    supportsDirectWordLookup?: boolean
   }>('ReedReaderText') : null
 const NativeView = readerModule?.available === true ? requireNativeViewManager<NativeViewProps>('ReedReaderText') : null
 export function canRenderNativeArticleText(fontStyle: ReadingFontStyle, needsWordLookup = false) {
-  if (needsWordLookup && (readerModule?.supportsWordLookup !== true || readerModule?.supportsVocabularyHighlights !== true)) return false
+  if (needsWordLookup && readerModule?.supportsDirectWordLookup !== true) return false
   return NativeView != null && (fontStyle === 'sans' || readerModule?.supportsReadingFontStyles === true)
 }
 export const NativeCommentKeyboardDock = readerModule?.keyboardDockAvailable === true
   ? requireNativeViewManager<ViewProps>('ReedReaderText', 'KeyboardDock') : null
 
 export function NativeArticleText({ text, color, background, size, lineHeight, paragraphSpacing, language, fontStyle,
-  chineseSerifLoaded, selectable = true, onHeight, onDoubleTap, lookupTitle, manageWordTitle, savedWords, wordAnchor, onLookupWord, onWordAnchorOffset }: {
+  chineseSerifLoaded, selectable = true, onHeight, onDoubleTap, savedWords, wordAnchor, onLookupWord, onWordAnchorOffset }: {
   text: string
   color: string
   background?: string
@@ -59,8 +57,6 @@ export function NativeArticleText({ text, color, background, size, lineHeight, p
   selectable?: boolean
   onHeight?: (height: number) => void
   onDoubleTap?: (point: ArticlePoint) => void
-  lookupTitle?: string
-  manageWordTitle?: string
   savedWords?: readonly string[]
   wordAnchor?: Pick<PostWordHit, 'word' | 'character'>
   onLookupWord?: (hit: PostWordHit) => void
@@ -91,8 +87,8 @@ export function NativeArticleText({ text, color, background, size, lineHeight, p
     }}
     onLayout={height == null || !onHeight ? undefined : ({ nativeEvent }) => onHeight(nativeEvent.layout.height)}
     onArticleDoubleTap={({ nativeEvent }) => onDoubleTap?.({ x: nativeEvent.x, y: nativeEvent.y })}
-    lookupTitle={lookupTitle} wordAnchor={wordAnchor}
-    {...(readerModule?.supportsVocabularyHighlights && { manageWordTitle, savedWords })}
+    wordAnchor={wordAnchor}
+    {...(readerModule?.supportsDirectWordLookup && { lookupEnabled: !!onLookupWord, savedWords })}
     onLookupWord={onLookupWord && (({ nativeEvent }) => onLookupWord(nativeEvent))}
     onWordAnchorOffset={onWordAnchorOffset && (({ nativeEvent }) => onWordAnchorOffset(nativeEvent.offsetY))} />
 }

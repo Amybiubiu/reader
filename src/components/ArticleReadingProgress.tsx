@@ -11,7 +11,10 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ per
   surface: (pressed: boolean) => ReactNode
 }) {
   const { t, formatNumber } = useI18n()
-  const p = usePalette()
+  const { dark } = usePalette()
+  const ink = dark ? '#fff' : '#111'
+  const mutedInk = dark ? '#b8b8b8' : '#595959'
+  const track = dark ? '#fff3' : '#0002'
   const reduceMotion = useReduceMotion()
   const [fill] = useState(() => new Animated.Value(percent / 100))
   useEffect(() => {
@@ -39,13 +42,13 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ per
       {surface(pressed)}
       <View pointerEvents="none" style={[styles.content, pressed && styles.pressed]}>
         <View style={styles.labels}>
-          <Text numberOfLines={1} maxFontSizeMultiplier={1.25} style={[styles.caption, { color: complete ? p.green : p.secondary }]}>
+          <Text numberOfLines={1} maxFontSizeMultiplier={1.25} style={[styles.caption, { color: complete ? ink : mutedInk }]}>
             {complete ? t('已读完', 'Finished') : t('阅读进度', 'Reading')}
           </Text>
-          <Text numberOfLines={1} maxFontSizeMultiplier={1.25} style={[styles.value, { color: p.green }]}>{percentage}</Text>
+          <Text numberOfLines={1} maxFontSizeMultiplier={1.25} style={[styles.value, { color: ink }]}>{percentage}</Text>
         </View>
-        <View style={[styles.track, { backgroundColor: p.green + '29' }]}>
-          <Animated.View style={[styles.fill, { backgroundColor: p.green, transform: [{ scaleX: fill }] }]} />
+        <View style={[styles.track, { backgroundColor: track }]}>
+          <Animated.View style={[styles.fill, { backgroundColor: ink, transform: [{ scaleX: fill }] }]} />
         </View>
       </View>
     </>}

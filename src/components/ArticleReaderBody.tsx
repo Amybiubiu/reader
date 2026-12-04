@@ -2,9 +2,9 @@ import { Asset } from 'expo-asset'
 import { File } from 'expo-file-system'
 import { Image } from 'expo-image'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Platform, Pressable, StyleSheet, View } from 'react-native'
+import { Platform, StyleSheet, View } from 'react-native'
 import { WebView } from 'react-native-webview'
-import { normalizeVocabularyWord, type PostWordHit } from '../learning/post-reading'
+import type { PostWordHit } from '../learning/post-reading'
 import { escapeArticleHtml, readerUrl } from '../lib/article-body'
 import { articleWordWebScript } from '../lib/article-word-web-script'
 import { useI18n } from '../lib/i18n'
@@ -20,8 +20,6 @@ const nativeMeasurementTimeout = 1800
 const webMeasurementTimeout = 6000
 const noSavedWords: readonly string[] = []
 const hanFontRanges = 'U+2E80-2FFF,U+3000-303F,U+3400-9FFF,U+F900-FAFF,U+FF01-FF60,U+FFE0-FFE6,U+20000-323AF'
-
-type WebWordSelection = PostWordHit & { lineBottom: number }
 
 let songtiData: string | undefined
 let songtiLoading: Promise<string> | undefined
@@ -86,8 +84,6 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
 }) {
   const { t } = useI18n()
   const viewImage = t('查看图片', 'View image')
-  const lookupTitle = t('查词', 'Look Up Word')
-  const manageTitle = t('查看释义', 'View Definition')
   const lookupEnabled = !!onLookupWord
   const webview = useRef<WebView>(null)
   const nativeText = !richHtml && canRenderNativeArticleText(readerFontStyle, lookupEnabled || !!wordAnchor) ? text : undefined
@@ -99,8 +95,6 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   const [height, setHeight] = useState<number>()
   const [failed, setFailed] = useState(false)
   const [reaction, setReaction] = useState<{ x: number; y: number }>()
-  const [selection, setSelection] = useState<WebWordSelection>()
-  const selectionTitle = selection && savedWords.includes(normalizeVocabularyWord(selection.word)) ? manageTitle : lookupTitle
   const reducedMotion = useReduceMotion()
   useEffect(() => {
     if (reducedMotion) return
@@ -159,9 +153,10 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
     overflow-wrap:anywhere;word-break:normal;-webkit-text-size-adjust:100%;color:${ink};}
   main:lang(en){hyphens:auto;}
   main{touch-action:manipulation;}
-  ::highlight(reed-source-word){background-color:rgba(240,186,58,0.32);}
-  ::highlight(reed-saved-word){background-color:rgba(240,186,58,0.36);}
-  mark.reed-saved-word{background-color:rgba(240,186,58,0.36);color:inherit;}
+  .reed-lookup{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;}
+  .reed-lookup pre,.reed-lookup code{-webkit-user-select:text;user-select:text;}
+  mark.reed-saved-word{background-color:rgba(240,186,58,0.36);color:inherit;border-radius:4px;
+    -webkit-box-decoration-break:clone;box-decoration-break:clone;}
   p{margin:0 0 ${paragraphSpacing}px;hanging-punctuation:allow-end last;}
   main > :last-child,blockquote > :last-child,li > :last-child,figure > :last-child{margin-bottom:0;}
   main > :first-child{margin-top:0;}
@@ -203,7 +198,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   hr{border:0;border-top:1px solid ${border};margin:1.3em 0;}
 </style>
 <style nonce="reed-reader" id="reed-typography"></style>
-<main>${body}</main>
+<main${lookupEnabled ? ' class="reed-lookup"' : ''}>${body}</main>
 <script nonce="reed-reader">
   const main = document.querySelector('main');
   const send = (kind, value) => window.ReactNativeWebView?.postMessage(JSON.stringify({kind,value}));
@@ -296,7 +291,6 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
   useEffect(() => {
     if (document) applySavedWords()
   }, [applySavedWords, document])
-  useEffect(() => { setSelection(undefined) }, [document])
 
   const ready = height != null && !failed
   useEffect(() => {
@@ -318,7 +312,6 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
       <NativeArticleText text={nativeText} color={color} background={background} size={size} lineHeight={lineHeight}
         paragraphSpacing={paragraphSpacing} language={language} fontStyle={waitingForNativeFont ? 'sans' : readerFontStyle}
         chineseSerifLoaded={nativeFont === true}
-        lookupTitle={lookupEnabled ? lookupTitle : undefined} manageWordTitle={manageTitle}
         savedWords={savedWords} wordAnchor={wordAnchor}
         onLookupWord={onLookupWord} onWordAnchorOffset={onWordAnchorOffset}
         onDoubleTap={reactAt} onHeight={(next) => {
@@ -344,16 +337,11 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
               setHeight(Math.ceil(value))
             } else if (kind === 'wordAnchorOffset' && Number.isFinite(value) && value >= 0) {
               onWordAnchorOffset?.(value)
-            } else if ((kind === 'wordSelection' || kind === 'lookupSavedWord') && onLookupWord) {
-              const hit = value && typeof value.word === 'string' && value.word.length > 0 && value.word.length <= 80
-                && Number.isSafeInteger(value.character) && value.character >= 0
-                && Number.isFinite(value.offsetY) && value.offsetY >= 0
-                && Number.isFinite(value.lineBottom) && value.lineBottom >= value.offsetY
-                ? value : undefined
-              if (kind === 'lookupSavedWord' && hit) {
-                setSelection(undefined)
-                onLookupWord(hit)
-              } else setSelection(hit)
+            } else if (kind === 'lookupWord' && onLookupWord && typeof value?.word === 'string'
+              && value.word.length > 0 && value.word.length <= 80
+              && Number.isSafeInteger(value.character) && value.character >= 0
+              && Number.isFinite(value.offsetY) && value.offsetY >= 0) {
+              onLookupWord(value)
             } else if (kind === 'doubleTap' && value && Number.isFinite(value.x) && Number.isFinite(value.y)
               && value.x >= 0 && value.y >= 0 && value.y <= (height ?? 0)) {
               reactAt({ x: value.x, y: value.y })
@@ -363,21 +351,6 @@ export function ArticleReaderBody({ text, richHtml, fallback, language, color, b
             }
           } catch {}
         }} />
-      {ready && height != null && selection && onLookupWord && <Pressable
-        testID="article-lookup-word" accessibilityRole="button"
-        accessibilityLabel={`${selectionTitle} ${selection.word}`}
-        onPress={() => {
-          const { word, character, offsetY } = selection
-          setSelection(undefined)
-          webview.current?.injectJavaScript('window.getSelection()?.removeAllRanges();true;')
-          onLookupWord({ word, character, offsetY })
-        }}
-        style={({ pressed }) => [styles.lookup, {
-          top: Math.max(0, Math.min(height - 44, selection.lineBottom + 6)),
-          backgroundColor: elevatedColor, borderColor, opacity: pressed ? 0.75 : 1,
-        }]}>
-        <Text style={{ color, fontSize: 14, fontWeight: '600' }}>{selectionTitle}</Text>
-      </Pressable>}
     </View>}
     {reaction && !reducedMotion && <View pointerEvents="none" accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants" style={[styles.reaction, { left: reaction.x - 75, top: reaction.y - 69 }]}>
@@ -390,6 +363,4 @@ const styles = StyleSheet.create({
   webView: { flex: 1 },
   reaction: { position: 'absolute', width: 150, height: 138, zIndex: 1 },
   measuring: { position: 'absolute', left: 0, right: 0, top: 0, height: 1, opacity: 0 },
-  lookup: { position: 'absolute', right: 4, minHeight: 44, minWidth: 44, justifyContent: 'center', paddingHorizontal: 12,
-    borderWidth: StyleSheet.hairlineWidth, borderRadius: 12 },
 })

@@ -1,3 +1,4 @@
+import MaterialIcons from '@expo/vector-icons/MaterialIcons'
 import { useEffect, useRef, useState } from 'react'
 import { AccessibilityInfo, Animated, BackHandler, Easing, Platform, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native'
 import { Image } from 'expo-image'
@@ -86,9 +87,10 @@ export function AnchoredMenu({ anchor, actions, onClose, variant = 'detail', wid
           opacity: action.disabled ? 0.42 : 1,
           backgroundColor: pressed || action.selected ? (p.dark ? '#ffffff14' : '#1111110b') : undefined,
         }]} onPress={() => { onClose(); action.run() }}>
-        {action.icon != null && <Image accessibilityIgnoresInvertColors source={action.icon} contentFit="contain"
+        {action.icon != null ? <Image accessibilityIgnoresInvertColors source={action.icon} contentFit="contain"
           tintColor={p.dark ? p.foreground : undefined}
-          style={{ width: action.iconSize ?? 19, height: action.iconSize ?? 19 }} />}
+          style={{ width: action.iconSize ?? 19, height: action.iconSize ?? 19 }} />
+          : action.symbol === 'textformat.size' && <MaterialIcons name="text-fields" size={19} color={p.foreground} accessible={false} />}
         <Text style={{ flexShrink: 1, fontSize: 15, lineHeight: 22, fontWeight: '500',
           color: action.destructive ? p.danger : p.foreground }}>{action.label}</Text>
         {plain && index < actions.length - 1 &&

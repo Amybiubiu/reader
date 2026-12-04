@@ -912,7 +912,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   }
 
   function chooseVocabulary(hit: PostWordHit) {
-    if (!store || showingSummary) return
+    if (!store || !focused || browserVisible || composer || gallery || showingSummary || lookup) return
     try {
       const term = normalizeVocabularyWord(hit.word)
       if (!term || term.length > 200) return
@@ -963,7 +963,6 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
 
   const postActions: MenuAction[] = available ? [
     ...(article ? [{ id: 'reader-appearance', label: t('阅读外观', 'Reading Appearance'), symbol: 'textformat.size', run: openReadingAppearance }] : []),
-    ...(store ? [{ label: t('阅读进度', 'Reading progress'), symbol: 'clock', run: openReadingProgress }] : []),
     ...(reading.failed ? [{ label: t('重试读取本地阅读进度', 'Retry reading history'), symbol: 'arrow.clockwise', run: reading.reload }] : []),
     ...(!localOnly ? [{ label: t('复制链接', 'Copy link'), symbol: 'link',
       icon: require('../../../assets/reed/icons/detail-menu-share.png'), run: () => void copyLink() }] : []),
@@ -1272,7 +1271,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
               }}
               onLookupWord={store && !showingSummary ? chooseVocabulary : undefined}
               savedWords={showingSummary ? undefined : savedWords}
-              wordAnchor={wordRoute && savedWords.includes(normalizeVocabularyWord(wordRoute.anchor.word)) ? wordRoute.anchor : undefined}
+              wordAnchor={wordRoute?.anchor}
               onWordAnchorOffset={wordRoute ? setSourceY : undefined}
               onLink={openInArticleBrowser} onDoubleTap={() => reactLike(true)} onImage={(url) => {
                 const index = body.images.indexOf(url)
