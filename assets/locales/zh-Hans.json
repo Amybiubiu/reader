@@ -1,0 +1,9 @@
+{
+  "ios": {
+    "CFBundleDisplayName": "芦苇",
+    "NSPhotoLibraryUsageDescription": "芦苇需要访问您选取的照片，用于发布文章、修改头像或提交反馈。"
+  },
+  "android": {
+    "app_name": "芦苇"
+  }
+}

@@ -1,0 +1,80 @@
+import { GlassView } from 'expo-glass-effect'
+import { requireNativeViewManager, requireOptionalNativeModule } from 'expo-modules-core'
+import type { ComponentPropsWithRef } from 'react'
+import { Platform, Pressable, StyleSheet, type StyleProp, type ViewProps, type ViewStyle } from 'react-native'
+import { usePalette } from '../lib/state'
+import { useNativeGlass } from '../lib/useNativeGlass'
+
+const readerMaterial = Platform.OS === 'ios'
+  ? requireOptionalNativeModule<{
+    supportsHomeHeaderBackdrop?: boolean
+    supportsSystemHomeScrollEdge?: boolean
+    supportsSoftScrollEdgeStyle?: boolean
+    supportsProfileEdgeTail?: boolean
+    supportsHomeScrollEdgeLabels?: boolean
+  }>('ReedProfileMaterial') : null
+const EdgeMaterialView = readerMaterial?.supportsHomeHeaderBackdrop
+  ? requireNativeViewManager<ViewProps & {
+    variant: 'homeLight' | 'homeDark'
+    featherHeight: number
+  }>('ReedProfileMaterial') : null
+
+export const hasGlassEdgeBlur = EdgeMaterialView != null
+export const hasSoftScrollEdgeStyle = readerMaterial?.supportsSoftScrollEdgeStyle === true
+export const hasProfileEdgeTail = readerMaterial?.supportsProfileEdgeTail === true
+export const SystemHomeScrollEdge = readerMaterial?.supportsSystemHomeScrollEdge
+  ? requireNativeViewManager<ViewProps & {
+      scrollHostTag: number | null
+      fallbackColor: string
+      automaticStyle?: boolean
+      softStyle?: boolean
+    }>('ReedProfileMaterial', 'ReedHomeScrollEdgeView') : null
+export const SystemHomeChannelLabel = readerMaterial?.supportsHomeScrollEdgeLabels
+  ? requireNativeViewManager<ViewProps & {
+    title: string; ink: string; scalesText: boolean; pointSize?: number; medium?: boolean; edgeTail?: number
+  }>('ReedProfileMaterial', 'ReedHomeChannelLabelView') : null
+
+export function GlassEdgeBlur({ edge = 'top', featherHeight, style }: {
+  edge?: 'top' | 'bottom'
+  featherHeight: number
+  style: StyleProp<ViewStyle>
+}) {
+  const p = usePalette()
+  const glass = useNativeGlass()
+  if (!glass || !EdgeMaterialView) return null
+  const variant = p.dark ? 'homeDark' : 'homeLight'
+  return <EdgeMaterialView pointerEvents="none" accessible={false} accessibilityElementsHidden
+    importantForAccessibility="no-hide-descendants" variant={variant}
+    featherHeight={featherHeight} style={[style, edge === 'bottom' && { transform: [{ scaleY: -1 }] }]} />
+}
+
+export function GlassControlSurface({ radius = 22, style, pressed, tintColor, interactive = true }: {
+  radius?: number
+  style?: StyleProp<ViewStyle>
+  pressed?: boolean
+  tintColor?: string
+  interactive?: boolean
+}) {
+  const glass = useNativeGlass()
+  const p = usePalette()
+  if (!glass) return null
+  const pressedTint = p.dark ? '#ffffff18' : '#15171514'
+  return <GlassView pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+    style={[StyleSheet.absoluteFillObject, { borderRadius: radius }, style]}
+    glassEffectStyle="regular" isInteractive={interactive} colorScheme={p.dark ? 'dark' : 'light'}
+    tintColor={pressed ? pressedTint : tintColor} />
+}
+
+export function GlassPressable({ children, glassRadius, glassTint, ...props }: ComponentPropsWithRef<typeof Pressable> & {
+  glassRadius?: number
+  glassTint?: string
+}) {
+  const glass = useNativeGlass()
+  if (!glass) return <Pressable {...props}>{children}</Pressable>
+  return <Pressable {...props}>
+    {(state) => <>
+      <GlassControlSurface radius={glassRadius} pressed={state.pressed} tintColor={glassTint} />
+      {typeof children === 'function' ? children(state) : children}
+    </>}
+  </Pressable>
+}

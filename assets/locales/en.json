@@ -1,0 +1,9 @@
+{
+  "ios": {
+    "CFBundleDisplayName": "Reed",
+    "NSPhotoLibraryUsageDescription": "Reed needs access to your selected photos to publish posts, change your profile photo, or send feedback."
+  },
+  "android": {
+    "app_name": "Reed"
+  }
+}
