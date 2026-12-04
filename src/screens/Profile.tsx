@@ -15,19 +15,21 @@ import { LoginInline } from '../components/LoginInline'
 import { NativeMenuButton, SystemGlassAction, hasNativeMenu } from '../components/NativeMenuButton'
 import { PullRefreshIndicator, usePullToRefresh } from '../components/PullToRefresh'
 import { Avatar, Icon, MenuGlyph, Page, Text, openUrl } from '../components/ui'
+import { isOfflineReadingSupported } from '../learning/store'
 import { ApiError, api, assertSuccess, message, origin, type Article, type User } from '../lib/api'
 import { useProfileResource, type ProfileDetails } from '../lib/profile-resource'
 import { useResource } from '../lib/resource'
 import { PaletteProvider, useAllowTextScaling, usePalette, useSession } from '../lib/state'
 import { AccountLoading, AccountRetry } from './AccountListStates'
-import { ProfileActivityList, type ProfileListItem } from './ProfileActivityList'
+import { ProfileActivityList, type ProfileActivityItem } from './ProfileActivityList'
 import { ProfileBookmarkFolderRow, type BookmarkMode, type ProfileBookmarkFolder } from './ProfileBookmarks'
 import { ProfileCommunity } from './ProfileCommunity'
 import { ProfileAtmosphere, ProfileCover, useProfilePalette } from './ProfileCover'
 import { ProfileRating } from './ProfileRating'
 import { useProfileScrollOffsets } from './useProfileScrollOffsets'
 import { useProfileTabTransition } from './useProfileTabTransition'
-import { profileTabs as tabs, useProfileActivityStore, type ProfileTab as Tab, type ProfileComment } from './useProfileActivity'
+import { guestProfileTabs, personalProfileTabs, profileTabs, useProfileActivityStore, vocabularyTab,
+  type ProfileTab as Tab, type ProfileComment } from './useProfileActivity'
 import { useI18n } from '../lib/i18n'
 import { useNativeGlass } from '../lib/useNativeGlass'
 
@@ -58,7 +60,15 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const routeId = Number(id)
   const userId = mine ? user?.userId : Number.isSafeInteger(routeId) && routeId > 0 ? routeId : undefined
   const own = !!userId && userId === user?.userId
-  const [tab, setTab] = useState<Tab>(() => tabs.find((item) => item.query === initialTab || item.id === initialTab) ?? tabs[1])
+  const profile = useProfileResource<Account>(userId, own)
+  const value = profile.value?.userId ? profile.value : undefined
+  const site = value?.userType === 'SITE'
+  const guest = mine && !user
+  const hasVocabulary = isOfflineReadingSupported && (mine || own) && !site
+  const tabs: readonly Tab[] = hasVocabulary ? (guest ? guestProfileTabs : personalProfileTabs) : profileTabs
+  const defaultTab = hasVocabulary ? vocabularyTab : profileTabs[1]
+  const [selectedTab, setTab] = useState<Tab>(() => tabs.find((item) => item.query === initialTab || item.id === initialTab) ?? defaultTab)
+  const tab = tabs.includes(selectedTab) ? selectedTab : defaultTab
   const [bookmarkMode, setBookmarkMode] = useState<BookmarkMode>('articles')
   const [savedVisited, setSavedVisited] = useState(tab.id === 'saved')
   const [busy, setBusy] = useState(false)
@@ -82,11 +92,10 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const glass = useNativeGlass()
   const ProfileEdge = glass ? SystemHomeScrollEdge : null
   const [siteScrollHost, setSiteScrollHost] = useState<number | null>(null)
-  const [scrollHosts, setScrollHosts] = useState<(number | null)[]>(() => tabs.map(() => null))
-  const reportScrollHosts = useMemo(() => tabs.map((_, index) => (tag: number | null) => {
-    setScrollHosts((previous) => previous[index] === tag ? previous
-      : previous.map((host, i) => i === index ? tag : host))
-  }), [])
+  const [scrollHosts, setScrollHosts] = useState<Partial<Record<Tab['id'], number | null>>>({})
+  const reportScrollHosts = useMemo(() => tabs.map(({ id }) => (tag: number | null) => {
+    setScrollHosts((previous) => previous[id] === tag ? previous : { ...previous, [id]: tag })
+  }), [tabs])
   const handleScroll = useRef<(event: NativeSyntheticEvent<NativeScrollEvent>) => void>(() => {})
   const onScroll = useMemo(() => Animated.event([{ nativeEvent: { contentOffset: { y: coverScroll } } }], {
     useNativeDriver: Platform.OS !== 'web',
@@ -100,15 +109,12 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const [refreshing, setRefreshing] = useState(false)
   const refreshLock = useRef(false)
   const reduced = useReduceMotion()
-  const profile = useProfileResource<Account>(userId, own)
-  const value = profile.value?.userId ? profile.value : undefined
   const [loaderFor, setLoaderFor] = useState<number>()
   useEffect(() => {
     if (value || !profile.loading || !userId) return
     const delay = setTimeout(() => setLoaderFor(userId), 1300)
     return () => clearTimeout(delay)
   }, [profile.loading, userId, value])
-  const site = value?.userType === 'SITE'
   const blocked = useResource<boolean>(user && userId && !own ? '/hasBlockedUser?blockedUserId=' + userId : null)
   const isBlocked = blocked.value === true
   const SiteEdge = site && !isBlocked ? ProfileEdge : null
@@ -133,7 +139,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const folders = useResource<ProfileBookmarkFolder[]>(savedVisited && value && userId && !isBlocked
     ? (own ? '/bookmarks/names' : '/users/' + userId + '/bookmarks/names') : null)
   const folderRows = useMemo(() => Array.isArray(folders.value) ? folders.value.map((folder) => ({ folder })) : [], [folders.value])
-  const showTabs = !!value && !site && !isBlocked
+  const showTabs = !isBlocked && (hasVocabulary || (!!value && !site))
   const profileUnavailable = !value && !profile.loading
   const profileMissing = !profile.error || (profile.error instanceof ApiError && (profile.error.status === 404 || profile.error.status === 410))
   const compactHeight = top + 48
@@ -159,7 +165,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     }
   }, [pinOffset])
   const { activate: activateOffset, alignNeighbors, bindings, changeMode, record, settle } = useProfileScrollOffsets({
-    tab, bookmarkMode, pinOffset, viewportHeight, coverScroll, onHeaderOffset: updateHeaderPosition,
+    tabs, tab, bookmarkMode, pinOffset, viewportHeight, coverScroll, onHeaderOffset: updateHeaderPosition,
   })
 
   const activateTab = useCallback((next: Tab) => {
@@ -184,21 +190,21 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
 
   const onPagerDrag = useCallback(() => alignNeighbors(), [alignNeighbors])
   const { underline, pagerRef, pagerProps, settledPage, select: selectTab } = useProfileTabTransition({
-    tab, width, enabled: focused && showTabs && tabsTop != null, reduced,
+    tabs, tab, width, enabled: focused && showTabs && tabsTop != null, reduced,
     activate: activateTab, onDragStart: onPagerDrag,
   })
   const activeScrollHost = focused && showTabs && headerPosition === 'under' && settledPage != null && tabs[settledPage] === tab
-    ? scrollHosts[settledPage] : null
+    ? scrollHosts[tab.id] : null
   const accountId = value?.userId
   const viewerId = user?.userId
   const tintedProfile = p.atmosphere !== undefined
-  const renderRow = useCallback(({ item }: { item: ProfileListItem }) => 'folder' in item
+  const renderRow = useCallback(({ item }: { item: ProfileActivityItem }) => 'folder' in item
     ? <ProfileBookmarkFolderRow folder={item.folder} userId={accountId ?? 0} />
     : 'comment' in item ? <ProfileCommentRow item={item} ownId={viewerId} />
       : <ArticleCard article={'article' in item ? item.article : item} profile={!site} tintedProfile={tintedProfile} />,
   [accountId, site, tintedProfile, viewerId])
   useEffect(() => {
-    if (!focused || !showTabs) return
+    if (!focused || !showTabs || tab.id === 'vocabulary') return
     const index = tabs.indexOf(tab)
     const warm = setTimeout(() => {
       const before = tabs[index - 1]
@@ -207,7 +213,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
       if (after) activityStore.prepare(after)
     }, 250)
     return () => clearTimeout(warm)
-  }, [activityStore, focused, showTabs, tab])
+  }, [activityStore, focused, showTabs, tab, tabs])
   const share = () => {
     void Share.share({ message: origin + '/reed/' + (site ? 'site-user' : 'user') + '/' + userId }).catch((error) => Alert.alert(message(error, locale)))
   }
@@ -231,7 +237,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     }
   }, [activityStore, reload, reloadFolders, tab])
   const pullRefresh = usePullToRefresh({
-    enabled: own && showTabs && focused,
+    enabled: own && showTabs && focused && tab.id !== 'vocabulary',
     refreshing,
     onRefresh: refresh,
     offset: coverScroll,
@@ -335,14 +341,17 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     ...(value?.canRate === false ? [] : [rateAction]),
   ] : [shareAction, blockAction, reportAction, ...(value?.canRate && blockResolved ? [rateAction] : [])]
 
-  if (mine && !user) {
+  const signIn = () => { requireUser() }
+  const guestContent = ready
+    ? <LoginInline subText={t('登录账号，查看个人主页', 'Sign in to view your profile')} onPress={signIn} />
+    : <AccountLoading size={24} style={styles.listFrame} />
+
+  if (guest && !hasVocabulary) {
     return <Page>
       <View style={{ paddingTop: top, paddingLeft: left + backButtonInset }}>
         <BackButton />
       </View>
-      {ready
-      ? <LoginInline subText={t('登录账号，查看个人主页', 'Sign in to view your profile')} onPress={() => { requireUser() }} />
-      : <AccountLoading size={24} style={styles.listFrame} />}
+      {guestContent}
     </Page>
   }
 
@@ -371,6 +380,13 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
           title={value.username} ink={p.foreground} scalesText={allowTextScaling} pointSize={16} />}
       </View>
     </View>}
+    {hasVocabulary && !value && <View pointerEvents="none" style={[styles.siteCompactTitle, { top }]}>
+      <Text numberOfLines={1} accessibilityRole="header" style={styles.siteCompactText}>{user?.username || t('我的主页', 'My profile')}</Text>
+    </View>}
+    {guest && ready && tab.id === 'vocabulary' && <Pressable accessibilityRole="button" onPress={signIn}
+      style={({ pressed }) => [styles.profileSignIn, pressed && styles.pressed]}>
+      <Text style={{ color: p.green }}>{t('登录', 'Sign In')}</Text>
+    </Pressable>}
     {!!value && <NativeMenuButton label={moreLabel} testID="native-profile-menu" actions={actions} style={styles.iconButton} glassDark={glassDark}
       fallback={<Pressable testID="native-profile-menu" accessibilityRole="button" accessibilityLabel={moreLabel}
         accessibilityState={{ expanded: menuOpen }} onPress={() => setMenuOpen(true)}
@@ -519,7 +535,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
           {!own && relationRow}
         </View>
       </>}
-  </View> : profile.loading ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+  </View> : !hasVocabulary && profile.loading ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
     <View style={{ height: coverHeight, backgroundColor: p.raised }} />
     <View style={styles.profileSummary}>
       <View style={styles.profileRow}>
@@ -548,15 +564,15 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const softEdgeTail = ProfileEdge && hasProfileEdgeTail ? profileSoftEdgeTail : 0
   const chromeStyle = [styles.stickyHeader, { height: Math.max(compactHeight, tabsOrigin + tabsHeight + softEdgeTail) }]
   const chromeBackground = stickyTabs ? p.background : 'transparent'
-  const profileChrome = showTabs && value && <>
+  const profileChrome = showTabs && <>
     {tabsTop != null && <Animated.View pointerEvents="box-none" style={[styles.stickyHeader, {
       backgroundColor: stickyTabs || p.atmosphere ? undefined : p.background,
       transform: [{ translateY: tabShift }],
     }]} onLayout={({ nativeEvent }) => setTabsHeight(nativeEvent.layout.height)}>
-      <ProfileTabs width={width} selection={tab} underline={underline} onSelect={selectTab} pinned={stickyTabs}
+      <ProfileTabs tabs={tabs} width={width} selection={tab} underline={underline} onSelect={selectTab} pinned={stickyTabs}
         nativeLabels={ProfileEdge != null} edgeTail={softEdgeTail} />
     </Animated.View>}
-    <Animated.View pointerEvents="none" accessibilityElementsHidden={!stickyTabs}
+    {value && <Animated.View pointerEvents="none" accessibilityElementsHidden={!stickyTabs}
       importantForAccessibility={stickyTabs ? 'auto' : 'no-hide-descendants'}
       style={[styles.stickyHeader, { paddingTop: top, opacity: stickyOpacity }]}>
       <View style={[styles.compactProfile, { paddingHorizontal: compactSideInset }]}>
@@ -565,7 +581,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
           <Text numberOfLines={1} style={styles.compactProfileName}>{value.username}</Text>
         </View>
       </View>
-    </Animated.View>
+    </Animated.View>}
     {controls}
   </>
   let empty: React.ReactNode = null
@@ -588,6 +604,10 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
           style={[styles.listFrame, tabsTop == null && styles.hiddenPager]}>
           {tabs.map((page, index) => {
             const selected = page.id === tab.id
+            const remotePage = page.id !== 'vocabulary'
+            const placeholder = !remotePage ? undefined : guest
+              ? <View style={{ minHeight: Math.max(0, viewportHeight - (tabsTop ?? 0) - tabsHeight - bottom) }}>{guestContent}</View>
+              : !value ? empty : undefined
             return <View key={page.id} collapsable={false} accessibilityElementsHidden={!selected}
               importantForAccessibility={selected ? 'auto' : 'no-hide-descendants'}
               style={[styles.pagerPage, { width }]}>
@@ -600,8 +620,8 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
                 headerHeight={(tabsTop ?? 0) + tabsHeight}
                 minHeight={pinOffset == null || !viewportHeight ? undefined : viewportHeight + pinOffset}
                 paddingBottom={bottom} fallbackPosts={page.id === 'posts' ? value?.submitList : undefined}
-                saved={page.id === 'saved' ? savedList : undefined}
-                onRefresh={own && selected && Platform.OS !== 'ios' ? refresh : undefined} refreshing={selected && refreshing}
+                saved={page.id === 'saved' ? savedList : undefined} placeholder={placeholder}
+                onRefresh={own && selected && remotePage && Platform.OS !== 'ios' ? refresh : undefined} refreshing={selected && refreshing}
                 refreshTint={onCover ? '#fff' : p.green} renderItem={renderRow} />
             </View>
           })}
@@ -648,7 +668,8 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   </Page></PaletteProvider>
 }
 
-const ProfileTabs = memo(function ProfileTabs({ selection, underline, onSelect, width, pinned, nativeLabels, edgeTail }: {
+const ProfileTabs = memo(function ProfileTabs({ tabs, selection, underline, onSelect, width, pinned, nativeLabels, edgeTail }: {
+  tabs: readonly Tab[]
   selection: Tab; underline: Animated.AnimatedInterpolation<number>; onSelect: (item: Tab) => void; width: number
   pinned: boolean; nativeLabels: boolean; edgeTail: number
 }) {
@@ -656,10 +677,12 @@ const ProfileTabs = memo(function ProfileTabs({ selection, underline, onSelect, 
   const p = usePalette()
   const allowTextScaling = useAllowTextScaling()
   const ProfileLabel = nativeLabels ? SystemHomeChannelLabel : null
-  const tabWidth = Math.max(0, width - 32) / tabs.length
+  const inset = tabs.length > 4 ? 8 : 16
+  const labelSize = tabs.length > 4 ? 13 : 15
+  const tabWidth = Math.max(0, width - inset * 2) / tabs.length
   const offset = useMemo(() => Animated.multiply(underline, tabWidth), [tabWidth, underline])
 
-  return <View style={[styles.tabs, { borderColor: pinned ? 'transparent' : p.border }]}>
+  return <View accessibilityRole="tablist" style={[styles.tabs, { paddingHorizontal: inset, borderColor: pinned ? 'transparent' : p.border }]}>
     {tabs.map((item) => {
       const selected = item.id === selection.id
       const title = t(item.zh, item.en)
@@ -667,19 +690,19 @@ const ProfileTabs = memo(function ProfileTabs({ selection, underline, onSelect, 
       return <Pressable key={item.id} testID={`profile-tab-${item.id}`} accessibilityRole="tab" accessibilityLabel={title}
         accessibilityState={{ selected }} onPress={() => onSelect(item)}
         style={({ pressed }) => [styles.tab, pressed && styles.pressed]}>
-        <View pointerEvents="none">
+        <View pointerEvents="none" style={styles.tabLabel}>
           <Text dynamicTypeRamp="headline" maxFontSizeMultiplier={1.4} numberOfLines={1}
-            style={[styles.tabText, { color: ProfileLabel ? 'transparent' : ink, fontWeight: selected ? '500' : '400' }]}>
+            style={[styles.tabText, { fontSize: labelSize, color: ProfileLabel ? 'transparent' : ink, fontWeight: selected ? '500' : '400' }]}>
             {title}
           </Text>
           {ProfileLabel && <ProfileLabel pointerEvents="none" style={StyleSheet.absoluteFillObject}
-            title={title} ink={ink} scalesText={allowTextScaling} pointSize={15} medium={selected}
+            title={title} ink={ink} scalesText={allowTextScaling} pointSize={labelSize} medium={selected}
             edgeTail={edgeTail || undefined} />}
         </View>
       </Pressable>
     })}
     {tabWidth > 0 && <Animated.View pointerEvents="none" style={[styles.underline, {
-      left: 16 + tabWidth / 2 - 11, backgroundColor: p.green,
+      left: inset + tabWidth / 2 - 11, backgroundColor: p.green,
       transform: [{ translateX: offset }],
     }]} />}
   </View>
@@ -737,6 +760,7 @@ const styles = StyleSheet.create({
   compactProfileName: { flexShrink: 1, minWidth: 0, fontSize: 15, lineHeight: 20, fontWeight: '700' },
   controls: { position: 'absolute', top: 0, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   iconButton: { width: backButtonSize, height: backButtonSize, alignItems: 'center', justifyContent: 'center' },
+  profileSignIn: { minHeight: 44, minWidth: 44, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
   noticeWrap: { ...StyleSheet.absoluteFillObject, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 32 },
   notice: { color: '#fff', backgroundColor: '#000c', textAlign: 'center', paddingHorizontal: 15, paddingVertical: 10, borderRadius: 8,
     fontSize: 14, lineHeight: 20, overflow: 'hidden' },
@@ -772,9 +796,10 @@ const styles = StyleSheet.create({
   followText: { fontSize: 14, lineHeight: 20, fontWeight: '600', textAlign: 'center' },
   measureOnly: { opacity: 0 },
   followFallback: { borderRadius: 22, borderWidth: StyleSheet.hairlineWidth },
-  tabs: { flexDirection: 'row', paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
-  tab: { flex: 1, paddingTop: 12, paddingBottom: 10, alignItems: 'center', justifyContent: 'center' },
-  tabText: { fontSize: 15, lineHeight: 18 },
+  tabs: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth },
+  tab: { flex: 1, minWidth: 0, paddingTop: 12, paddingBottom: 10, alignItems: 'center', justifyContent: 'center' },
+  tabLabel: { width: '100%' },
+  tabText: { textAlign: 'center', lineHeight: 18 },
   underline: { position: 'absolute', bottom: 0, width: 22, height: 3, borderRadius: 3 },
   tags: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 12, rowGap: 8, marginTop: 14, paddingVertical: 6 },
   tag: { flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%', borderRadius: 18, paddingVertical: 3, paddingHorizontal: 10,

@@ -1,20 +1,20 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Animated, Platform, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollView, type ScrollViewProps } from 'react-native'
-import { profileTabs, type ProfileTab } from './useProfileActivity'
+import type { ProfileTab } from './useProfileActivity'
 
 type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>
 type Motion = { phase: 'dragging' } | { phase: 'released'; target?: number } | { phase: 'selecting'; target: number }
-const lastPage = profileTabs.length - 1
 const useNativeDriver = Platform.OS !== 'web'
 const snapTolerance = 1
 
-function pageAt(offset: number, width: number) {
+function pageAt(offset: number, width: number, lastPage: number) {
   return Math.max(0, Math.min(lastPage, Math.round(offset / width)))
 }
 
 export function useProfileTabTransition({
-  tab, width, enabled, reduced, activate, onDragStart,
+  tabs, tab, width, enabled, reduced, activate, onDragStart,
 }: {
+  tabs: readonly ProfileTab[]
   tab: ProfileTab
   width: number
   enabled: boolean
@@ -22,7 +22,8 @@ export function useProfileTabTransition({
   activate: (tab: ProfileTab) => void
   onDragStart?: (event: ScrollEvent) => void
 }) {
-  const index = profileTabs.indexOf(tab)
+  const index = tabs.indexOf(tab)
+  const lastPage = tabs.length - 1
   const pageWidth = Math.max(1, width)
   const pagerRef = useRef<ScrollView>(null)
   const [contentOffset] = useState(() => ({ x: index * pageWidth, y: 0 }))
@@ -30,9 +31,9 @@ export function useProfileTabTransition({
   const [settledPage, setSettledPage] = useState<number | null>(index)
   const selected = useRef(index)
   const motion = useRef<Motion | null>(null)
-  const settings = useRef({ pageWidth, enabled, reduced, activate, onDragStart })
-  settings.current = { pageWidth, enabled, reduced, activate, onDragStart }
-  const aligned = useRef<{ view: ScrollView; width: number } | null>(null)
+  const settings = useRef({ tabs, pageWidth, enabled, reduced, activate, onDragStart })
+  settings.current = { tabs, pageWidth, enabled, reduced, activate, onDragStart }
+  const aligned = useRef<{ view: ScrollView; width: number; pages: number } | null>(null)
 
   const scrollToPage = useCallback((page: number, animated: boolean) => {
     const x = page * settings.current.pageWidth
@@ -42,14 +43,14 @@ export function useProfileTabTransition({
 
   const commit = useCallback((page: number) => {
     if (selected.current === page) return
-    const next = profileTabs[page]
+    const next = settings.current.tabs[page]
     if (!next) return
     selected.current = page
     settings.current.activate(next)
   }, [])
 
   const select = useCallback((next: ProfileTab) => {
-    const page = profileTabs.indexOf(next)
+    const page = settings.current.tabs.indexOf(next)
     const distance = Math.abs(page - selected.current)
     if (page < 0 || distance === 0) return
     // A tap owns the scroll immediately. Completion events from previous motions cannot select again.
@@ -78,10 +79,10 @@ export function useProfileTabTransition({
 
   const onContentSizeChange = useCallback((contentWidth: number) => {
     const view = pagerRef.current
-    const width = settings.current.pageWidth
-    if (!view || Math.abs(contentWidth - width * profileTabs.length) > snapTolerance) return
-    if (aligned.current?.view === view && aligned.current.width === width) return
-    aligned.current = { view, width }
+    const { pageWidth: width, tabs: { length: pages } } = settings.current
+    if (!view || Math.abs(contentWidth - width * pages) > snapTolerance) return
+    if (aligned.current?.view === view && aligned.current.width === width && aligned.current.pages === pages) return
+    aligned.current = { view, width, pages }
     motion.current = null
     scrollToPage(selected.current, false)
     setSettledPage(selected.current)
@@ -97,13 +98,14 @@ export function useProfileTabTransition({
   const onScrollEndDrag = useCallback(({ nativeEvent }: ScrollEvent) => {
     if (motion.current?.phase !== 'dragging') return
     const x = nativeEvent.contentOffset.x
-    const width = settings.current.pageWidth
+    const { tabs, pageWidth: width } = settings.current
+    const lastPage = tabs.length - 1
     const destination = nativeEvent.targetContentOffset?.x
-    const target = destination == null ? undefined : pageAt(destination, width)
+    const target = destination == null ? undefined : pageAt(destination, width, lastPage)
     motion.current = { phase: 'released', target }
     // iOS sends no momentum event when UIKit stops at the release offset.
     if (destination != null && Math.abs(x - destination) <= snapTolerance) {
-      const page = target ?? pageAt(x, width)
+      const page = target ?? pageAt(x, width, lastPage)
       motion.current = null
       if (Math.abs(x - page * width) > snapTolerance) scrollToPage(page, false)
       commit(page)
@@ -115,8 +117,8 @@ export function useProfileTabTransition({
     const finished = motion.current
     if (finished?.phase !== 'released' && finished?.phase !== 'selecting') return
     const x = nativeEvent.contentOffset.x
-    const width = settings.current.pageWidth
-    const page = pageAt(x, width)
+    const { tabs, pageWidth: width } = settings.current
+    const page = pageAt(x, width, tabs.length - 1)
     if (finished.target != null && finished.target !== page) return
     if (finished.phase === 'selecting' && Math.abs(x - page * width) > snapTolerance) return
     motion.current = null
@@ -129,7 +131,7 @@ export function useProfileTabTransition({
   }), [offset])
   const underline = useMemo(() => offset.interpolate<number>({
     inputRange: [0, pageWidth * lastPage], outputRange: [0, lastPage], extrapolate: 'clamp',
-  }), [offset, pageWidth])
+  }), [lastPage, offset, pageWidth])
   const pagerProps = useMemo<ScrollViewProps>(() => ({
     horizontal: true,
     pagingEnabled: true,
