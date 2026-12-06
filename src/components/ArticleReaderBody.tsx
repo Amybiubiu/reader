@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Platform, StyleSheet, View } from 'react-native'
 import { WebView } from 'react-native-webview'
 import { isVocabularySelection, savedVocabularyHighlight, vocabularyContextPadding, vocabularySelectionLimit, type PostWordHit } from '../learning/post-reading'
+import { offlineImageUri } from '../learning/offline-media'
 import { escapeArticleHtml, readerUrl } from '../lib/article-body'
 import { articleWordWebScript } from '../lib/article-word-web-script'
 import { useI18n } from '../lib/i18n'
@@ -12,7 +13,9 @@ import { chineseReadingSerifAsset, latinReadingSerifAsset, readingTextStyle, typ
   type ReadingSerifFonts } from '../lib/reading-preferences'
 import { useReduceMotion } from './AnchoredMenu'
 import { ArticleBodySkeleton } from './ArticleDetailState'
-import { NativeArticleSelectionMenu, NativeArticleText, canRenderNativeArticleText, supportsArticleWebSelectionMenu } from './NativeArticleText'
+import { NativeArticleSelectionMenu, NativeArticleText, canRenderNativeArticleText, supportsArticleWebSelectionMenu,
+  supportsNativeRichText } from './NativeArticleText'
+import { useReaderDocument } from './useReaderDocument'
 import { Text } from './ui'
 
 const likeAnimation = require('../../assets/reed/animations/article-like.webp')
@@ -67,9 +70,10 @@ function webTypography(fontStyle: ReadingFontStyle, language: string | undefined
   const face = (sources: string, weight: string) => `@font-face{font-family:ReaderHan;src:${sources};unicode-range:${hanFontRanges};font-weight:${weight};font-display:swap;}`
   let han = ''
   if (serif) {
-    const songti = region === 'SC' ? 'SC' : 'TC'
-    const fallback = hanFont ? `,url(data:font/otf;base64,${hanFont}) format('opentype')` : ''
-    han = face(`local('STSongti-${songti}-Regular'),local('Songti ${songti}')${fallback}`, '400')
+    // iOS 26 no longer ships Songti, and WebKit cannot see fonts the reader downloaded from
+    // Settings, so the bundled serif is the only dependable source. Asking for a system Songti
+    // here would quietly fall back to Heiti and break the serif design.
+    if (hanFont) han = face(`url(data:font/otf;base64,${hanFont}) format('opentype')`, '400')
   } else if (Platform.OS === 'ios') {
     han = face(`local('PingFang${region}-Light')`, '300') + face(`local('PingFang${region}-Regular')`, '400')
       + face(`local('PingFang${region}-Medium')`, '500') + face(`local('PingFang${region}-Semibold')`, '600 900')
@@ -83,7 +87,7 @@ function webTypography(fontStyle: ReadingFontStyle, language: string | undefined
 
 export type WebVocabularySelection = { hit: PostWordHit; clear: () => void }
 
-export function ArticleReaderBody({ text, richHtml, fallback, placeholder, language, color, background, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, size, lineHeight, paragraphSpacing,
+export function ArticleReaderBody({ text, richHtml, fallback, placeholder, language, color, background, pageColor, elevatedColor, borderColor, secondaryColor, contentWidth, maxImageHeight, size, lineHeight, paragraphSpacing,
   readerFontStyle, serifFonts, containsHan, onHeight, onLink, onImage, onDoubleTap, onVocabularyAction, onWebSelectionChange, savedWords = noSavedWords, wordAnchor, onWordAnchorOffset }: {
   text?: string
   richHtml?: string
@@ -96,6 +100,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, placeholder, langu
   elevatedColor: string
   borderColor: string
   secondaryColor: string
+  contentWidth: number
   maxImageHeight: number
   size: number
   lineHeight: number
@@ -120,16 +125,34 @@ export function ArticleReaderBody({ text, richHtml, fallback, placeholder, langu
   const vocabularyActionTitle = t('查询', 'Look Up')
   const webview = useRef<WebView>(null)
   const nativeText = !richHtml && canRenderNativeArticleText(readerFontStyle, lookupEnabled || !!wordAnchor) ? text : undefined
+  const nativeEligible = !nativeText && !!richHtml && supportsNativeRichText
+    && canRenderNativeArticleText(readerFontStyle, lookupEnabled || !!wordAnchor)
+  const imageSource = useCallback((src: string, original?: string) => offlineImageUri(original ?? src) ?? src, [])
+  const rich = useReaderDocument(richHtml, { contentWidth, maxImageHeight },
+    { enabled: nativeEligible, imageSource })
+  const [nativeRichFailed, setNativeRichFailed] = useState(false)
+  const unsupportedRich = nativeEligible && rich.empty
+  const nativeRichJson = nativeEligible && !unsupportedRich && !nativeRichFailed && !rich.pending ? rich.json : undefined
+  const waitingForRichDocument = nativeEligible && !unsupportedRich && !nativeRichFailed && rich.pending
+  const webEnabled = !!richHtml && !nativeText && (!nativeEligible || unsupportedRich || nativeRichFailed)
   const serif = readerFontStyle === 'serif'
   const waitingForNativeFont = !!nativeText && serif && (serifFonts.latin === undefined || serifFonts.chinese === undefined)
-  const needsWebSerif = !nativeText && serif
+  const needsWebSerif = webEnabled && serif
   const hanFont = useWebFont(chineseReadingSerifAsset, needsWebSerif && containsHan)
   const latinFont = useWebFont(latinReadingSerifAsset, needsWebSerif)
-  const waitingForWebFont = hanFont === undefined || latinFont === undefined
+  const waitingForWebFont = webEnabled && (hanFont === undefined || latinFont === undefined)
   const [height, setHeight] = useState<number>()
   const [failed, setFailed] = useState(false)
   const [reaction, setReaction] = useState<{ x: number; y: number }>()
   const reducedMotion = useReduceMotion()
+  useEffect(() => {
+    setNativeRichFailed(false)
+    setFailed(false)
+    setHeight(undefined)
+  }, [richHtml, text])
+  useEffect(() => {
+    if (nativeRichFailed) setHeight(undefined)
+  }, [nativeRichFailed])
   useEffect(() => {
     if (reducedMotion) return
     void Asset.loadAsync(likeAnimation).catch(() => {})
@@ -165,7 +188,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, placeholder, langu
 
   const paragraphs = useMemo(() => text?.replace(/\r\n?/g, '\n').trim().split(/\n{2,}/) ?? [], [text])
   const document = useMemo(() => {
-    if (nativeText) return null
+    if (nativeText || !webEnabled) return null
     const body = richHtml ?? paragraphs.map((paragraph) =>
       '<p>' + escapeArticleHtml(paragraph).replace(/\n/g, '<br>') + '</p>').join('')
     const lang = /^[a-z]{2,3}(?:-[a-z0-9]+)*$/i.test(language || '') ? language : 'zh-CN'
@@ -324,7 +347,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, placeholder, langu
     });
   });
 </script></html>` }
-  }, [nativeText, paragraphs, richHtml, language, size, color, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, viewImage,
+  }, [nativeText, webEnabled, paragraphs, richHtml, language, size, color, pageColor, elevatedColor, borderColor, secondaryColor, maxImageHeight, viewImage,
     lookupEnabled, systemVocabularyMenu])
   useEffect(() => {
     if (document) applyTypography()
@@ -340,11 +363,16 @@ export function ArticleReaderBody({ text, richHtml, fallback, placeholder, langu
   }, [applySavedWords, document])
 
   const ready = height != null && !failed
+  const nativeMeasuring = !!nativeText || !!nativeRichJson
   useEffect(() => {
-    if (ready || failed || waitingForNativeFont || waitingForWebFont) return
-    const timer = setTimeout(() => setFailed(true), nativeText ? nativeMeasurementTimeout : webMeasurementTimeout)
+    if (ready || failed || waitingForNativeFont || waitingForWebFont || waitingForRichDocument) return
+    const timer = setTimeout(() => {
+      if (nativeRichJson) setNativeRichFailed(true)
+      else setFailed(true)
+    }, nativeMeasuring ? nativeMeasurementTimeout : webMeasurementTimeout)
     return () => clearTimeout(timer)
-  }, [failed, nativeText, ready, waitingForNativeFont, waitingForWebFont])
+  }, [failed, nativeMeasuring, nativeRichJson, nativeText, ready, waitingForNativeFont, waitingForRichDocument,
+    waitingForWebFont])
   const reactAt = (point: { x: number; y: number }) => {
     if (onDoubleTap() && !reducedMotion) setReaction(point)
   }
@@ -366,6 +394,20 @@ export function ArticleReaderBody({ text, richHtml, fallback, placeholder, langu
         onDoubleTap={reactAt} onHeight={(next) => {
           setHeight(next)
         }} />
+    </View>}
+    {!!nativeRichJson && !nativeRichFailed && <View pointerEvents={ready ? 'auto' : 'none'}
+      accessibilityElementsHidden={!ready} importantForAccessibility={ready ? 'auto' : 'no-hide-descendants'}
+      onLayout={ready ? (event) => onHeight(event.nativeEvent.layout.height) : undefined}>
+      <NativeArticleText richText={nativeRichJson} color={color} background={background} pageColor={pageColor}
+        elevatedColor={elevatedColor} borderColor={borderColor} secondaryColor={secondaryColor}
+        contentWidth={contentWidth} maxImageHeight={maxImageHeight}
+        size={size} lineHeight={lineHeight} paragraphSpacing={paragraphSpacing} language={language}
+        fontStyle={readerFontStyle} latinSerifLoaded={serifFonts.latin === true}
+        chineseSerifLoaded={serifFonts.chinese === true} savedWords={savedWords} wordAnchor={wordAnchor}
+        addVocabularyTitle={lookupEnabled ? vocabularyActionTitle : undefined}
+        onVocabularyAction={onVocabularyAction} onWordAnchorOffset={onWordAnchorOffset}
+        onLink={onLink} onImage={onImage} onDoubleTap={reactAt} onHeight={(next) => setHeight(next)}
+        onRichTextError={() => setNativeRichFailed(true)} />
     </View>}
     {document && !failed && <View pointerEvents={ready ? 'auto' : 'none'}
       accessibilityElementsHidden={!ready} importantForAccessibility={ready ? 'auto' : 'no-hide-descendants'}

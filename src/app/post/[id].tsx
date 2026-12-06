@@ -28,7 +28,7 @@ import { useVocabularySheet } from '../../components/ArticleVocabularyDialog'
 import { BackButton, backButtonInset, backButtonSize } from '../../components/BackButton'
 import { GlassControlSurface, GlassEdgeBlur, SystemHomeScrollEdge, hasGlassEdgeBlur, hasSoftScrollEdgeStyle } from '../../components/GlassControl'
 import { NativeCommentKeyboardDock, canRenderNativeArticleText,
-  isSingleVocabularyWord } from '../../components/NativeArticleText'
+  isSingleVocabularyWord, supportsNativeRichText } from '../../components/NativeArticleText'
 import { NativeMenuButton, hasNativeMenu } from '../../components/NativeMenuButton'
 import { ImmersiveBrowserMenu, OriginalArticleBrowser, type BrowserMenuControls } from '../../components/OriginalArticleBrowser'
 import { ReedGlyph } from '../../components/ReedGlyph'
@@ -50,8 +50,8 @@ import { preloadableArticleUrl } from '../../lib/article-browser'
 import { isArticleSocialSource } from '../../lib/article-media'
 import { readArticlePreview } from '../../lib/article-preview'
 import { useI18n } from '../../lib/i18n'
-import { readingFontStyle, readingMetrics, readingSizes, readingTextStyle, useReadingPreferences, useReadingSerifFonts,
-  type ReadingPreferences } from '../../lib/reading-preferences'
+import { readingFontStyle, readingMetrics, readingSizes, readingTextStyle, readingTitleStyle, useReadingPreferences,
+  useReadingSerifFonts, type ReadingPreferences } from '../../lib/reading-preferences'
 import { formatReadingHtml, formatReadingSentences } from '../../lib/reading-sentences'
 import { useAllowTextScaling, usePalette, useSession } from '../../lib/state'
 import { immersiveAuthorHeight, useArticleBrowserSheet } from '../../lib/useArticleBrowserSheet'
@@ -94,6 +94,11 @@ const headerControlSize = 36
 const headerControlInset = (backButtonSize - headerControlSize) / 2
 const zoomTargetHeight = 220
 const resumeScrollTimeout = 450
+// The saved position is restored once the body reports its height. If the restore
+// itself stalls, the placeholder is released shortly after the body is measured;
+// if the body never reports a height, it is released anyway after the hard limit.
+const resumeRevealGrace = 450
+const resumeHardTimeout = 5000
 
 function isChineseLanguage(language?: string) {
   return language === 'chinese' || /^(zh|yue)(-|$)/i.test(language ?? '')
@@ -206,6 +211,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const [sourceY, setSourceY] = useState<number>()
   const initialReadingPosition = useRef(false)
   const [initialPositionReady, setInitialPositionReady] = useState(false)
+  const [resumeReleased, setResumeReleased] = useState(false)
   const readerDragged = useRef(false)
   const expectedOffset = useRef<number | undefined>(undefined)
   const readingPosition = useRef<ReadingPosition | undefined>(undefined)
@@ -337,8 +343,10 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const readerLanguage = showingSummary ? extractiveSummary ? 'en' : chineseSummary || !englishUI ? 'zh-CN' : articleLanguage
     : showingTranslation ? 'zh-CN' : articleLanguage
   const containsHan = useMemo(() => /\p{Script=Han}/u.test(content ?? formattedBodyHtml), [content, formattedBodyHtml])
-  const serifFonts = useReadingSerifFonts(hasBody && readerFontStyle === 'serif', containsHan)
+  const titleHasHan = useMemo(() => /\p{Script=Han}/u.test(title ?? ''), [title])
+  const serifFonts = useReadingSerifFonts(hasBody && readerFontStyle === 'serif', containsHan || titleHasHan)
   const fallbackTypeface = readingTextStyle(readerFontStyle, readerLanguage, serifFonts)
+  const titleTypeface = readingTitleStyle(readerFontStyle, readerLanguage, titleHasHan, serifFonts)
   const { lineHeight, paragraphSpacing, margin } = readingMetrics(preferences, size, theme)
   const readingTypography = `${size}:${readerFontStyle}:${lineHeight}:${paragraphSpacing}`
   const readerWidth = Math.min(width, 768)
@@ -419,17 +427,23 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     }
   }, [character, numericId, paragraph, readerFontStyle, sourceOffsetY, word])
   const matchingBody = hasBody && bodyFrame?.key === bodyKey && laidOutBody === bodyKey ? bodyFrame : undefined
+  const bodyRenderer = useMemo(() => {
+    if (!hasBody) return 'none'
+    if (isPlainText) return canRenderNativeArticleText(readerFontStyle) ? 'native-text-v2' : 'fallback'
+    return supportsNativeRichText && canRenderNativeArticleText(readerFontStyle) ? 'native-rich-v1' : 'web'
+  }, [hasBody, isPlainText, readerFontStyle])
   const readingLayout = useMemo(() => {
     if (!sectionFrame || awaitingEdition || awaitingBodyMedia || summaryLoading || (hasBody && !matchingBody)
       || scrollHeight <= 0 || readingContentHeight <= 0) return undefined
     const bodyTop = sectionFrame.y + headerInset + (matchingBody?.y ?? 0)
     const bodyHeight = matchingBody?.height ?? sectionFrame.height
     if (bodyHeight <= 0 || (matchingBody && readingContentHeight < bodyTop + bodyHeight - 1)) return undefined
-    const key = ['post', readingEdition, bodyVersion, readingTypography, contentWidth, readerScale, lineHeight,
+    const key = ['post', readingEdition, bodyVersion, bodyRenderer, readingTypography, contentWidth, readerScale, lineHeight,
       paragraphSpacing, bodyTop, bodyHeight, scrollHeight, footerInset].join(':')
     return { bodyTop, bodyHeight, viewportHeight: scrollHeight, headerInset, footerInset, contentHeight: readingContentHeight, key }
-  }, [awaitingBodyMedia, awaitingEdition, bodyVersion, contentWidth, footerInset, hasBody, headerInset, lineHeight, matchingBody,
-    paragraphSpacing, readerScale, readingContentHeight, readingEdition, readingTypography, scrollHeight, sectionFrame, summaryLoading])
+  }, [awaitingBodyMedia, awaitingEdition, bodyRenderer, bodyVersion, contentWidth, footerInset, hasBody, headerInset, lineHeight,
+    matchingBody, paragraphSpacing, readerScale, readingContentHeight, readingEdition, readingTypography, scrollHeight, sectionFrame,
+    summaryLoading])
   // Only the text below the first viewport counts. Comments can scroll even when the whole article fits.
   const tracksReadingProgress = !!(hasBody && readingLayout && readingLayout.bodyTop + readingLayout.bodyHeight
     > readingLayout.viewportHeight - readingLayout.footerInset + 1)
@@ -438,7 +452,36 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const awaitingResume = usesReaderView && isOfflineReadingSupported && !!article && !initialPositionReady
     && !commentEntry && !wordRoute && (!readingDataReady || ((savedReadingLocation?.offsetY ?? 0) > 0
       && (hasBody || awaitingEdition || awaitingBodyMedia)))
-  const showReadingProgress = !!article && !!store && tracksReadingProgress && !awaitingResume
+  const bodyLaidOut = !!bodyKey && laidOutBody === bodyKey
+  useEffect(() => {
+    if (!awaitingResume || resumeReleased) return
+    const timer = setTimeout(() => {
+      // Reveal only after the body has really laid out, so the page never swaps from
+      // the placeholder to a half-measured article. Give a ready layout a moment to
+      // restore the saved position before giving up on it; stop waiting afterwards so
+      // the article cannot jump under the reader seconds later.
+      initialReadingPosition.current = true
+      setInitialPositionReady(true)
+      setResumeReleased(true)
+    }, bodyLaidOut ? resumeRevealGrace : resumeHardTimeout)
+    return () => clearTimeout(timer)
+  }, [awaitingResume, bodyLaidOut, readingDataReady, readingLayout, resumeReleased])
+  const resumeHeld = awaitingResume && !resumeReleased
+  const [placeholderMounted, setPlaceholderMounted] = useState(false)
+  const contentReveal = useRef(new Animated.Value(1)).current
+  useLayoutEffect(() => {
+    if (resumeHeld) {
+      contentReveal.setValue(0)
+      if (!placeholderMounted) setPlaceholderMounted(true)
+      return
+    }
+    if (!placeholderMounted) return
+    // Crossfade the restored article over the placeholder instead of swapping layouts.
+    Animated.timing(contentReveal, { toValue: 1, duration: 180, useNativeDriver: true }).start(({ finished }) => {
+      if (finished) setPlaceholderMounted(false)
+    })
+  }, [contentReveal, placeholderMounted, resumeHeld])
+  const showReadingProgress = !!article && !!store && tracksReadingProgress && !resumeHeld
   const checkpoint = useReadingCheckpoint(readingId, tracksReadingProgress ? store : undefined, reading.data?.progress ?? null,
     canRead && tracksReadingProgress, showingSummary ? undefined : wordCount)
   const { record, flush, dismissCompletion } = checkpoint
@@ -1155,10 +1198,10 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     {menuIcon}
   </NativeMenuButton>
   const renderTitle = (visible: boolean) => title ? <View collapsable={false} testID={visible ? 'article-zoom-detail-title' : undefined}>
-    <Text accessibilityRole="header" dynamicTypeRamp="headline" lineBreakStrategyIOS="standard" selectable={!!article && !awaitingResume}
-      style={[styles.title, { color: titleColor, fontSize: titleSize, lineHeight: titleSize * 1.4 }]}>{title}</Text>
+    <Text accessibilityRole="header" dynamicTypeRamp="headline" lineBreakStrategyIOS="standard" selectable={!!article && !resumeHeld}
+      style={[styles.title, titleTypeface, { color: titleColor, fontSize: titleSize, lineHeight: titleSize * 1.4 }]}>{title}</Text>
   </View> : undefined
-  const titleContent = renderTitle(!awaitingResume)
+  const titleContent = renderTitle(!resumeHeld)
   const openingExcerpt = preview?.excerpt ? <Text testID="article-opening-excerpt" dynamicTypeRamp="body" numberOfLines={4}
     lineBreakStrategyIOS="standard" style={[fallbackTypeface, { color: p.secondary, fontSize: size, lineHeight }]}>
     {preview.excerpt}
@@ -1283,8 +1326,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         scrollHostTag={article && !browserVisible ? scrollHostTag : null} fallbackColor={surface}>{header}</ArticleEdge>
       : <View pointerEvents="box-none" style={[headerStyle, { backgroundColor: surface }]}>{header}</View>}
     <ScrollView ref={bindScroll} testID="article-reading-scroll" contentInsetAdjustmentBehavior="never" showsVerticalScrollIndicator={false}
-      pointerEvents={browserSheet.full && !awaitingResume ? 'auto' : 'none'} accessibilityElementsHidden={!browserSheet.full || awaitingResume}
-      importantForAccessibility={browserSheet.full && !awaitingResume ? 'auto' : 'no-hide-descendants'}
+      pointerEvents={browserSheet.full && !resumeHeld ? 'auto' : 'none'} accessibilityElementsHidden={!browserSheet.full || resumeHeld}
+      importantForAccessibility={browserSheet.full && !resumeHeld ? 'auto' : 'no-hide-descendants'}
       onLayout={({ nativeEvent }) => setScrollHeight(nativeEvent.layout.height)}
       contentContainerStyle={{ paddingTop: headerInset, paddingBottom: footerInset ? footerInset + actionClearance + replyPadding : 0 }}
       keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" style={{ backgroundColor: surface }}
@@ -1301,7 +1344,8 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         jump()
         positionReply()
       }}>
-      <View ref={scrollContent} collapsable={false} style={[styles.scrollContent, awaitingResume && styles.hiddenForResume]}>
+      <View ref={scrollContent} collapsable={false} style={styles.scrollContent}>
+      <Animated.View style={{ opacity: contentReveal }}>
       {authorBlock}
       {!article ? (pending ? <View style={[styles.article, articleInsets]}>
         {openingExcerpt ? <>{titleContent}{openingExcerpt}</> : <ArticleDetailSkeleton title={titleContent} />}
@@ -1330,7 +1374,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
             {t('审核中，仅自己可见', 'Under review. Only you can see this.')}
           </Text>}
           {titleContent}
-          {(awaitingEdition || awaitingBodyMedia) && (openingExcerpt ?? <ArticleBodySkeleton />)}
+          {(awaitingEdition || awaitingBodyMedia) && <ArticleBodySkeleton />}
           {summarizing && <Text style={{ fontSize: 14, lineHeight: 20, color: p.secondary, marginBottom: 8 }}>{t('正在生成摘要…', 'Generating summary…')}</Text>}
           {!awaitingEdition && showGallery && !useGrid && <ArticlePhotoStrip images={images} firstImage={article.firstContentImage} width={contentWidth}
             onOpen={(index) => setGallery({ images, index })} />}
@@ -1357,10 +1401,11 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
                 ? current : { key: bodyKey, y, height })
             }}>
               <ArticleReaderBody text={isPlainText ? content : undefined}
-              richHtml={isPlainText ? undefined : bodyHtml} fallback={fallback} placeholder={openingExcerpt}
+              richHtml={isPlainText ? undefined : bodyHtml} fallback={fallback}
               language={readerLanguage} containsHan={containsHan} serifFonts={serifFonts}
               color={titleColor} background={surface} pageColor={p.background} elevatedColor={p.raised}
-              borderColor={p.border} secondaryColor={p.secondary} maxImageHeight={height * 0.8} readerFontStyle={readerFontStyle}
+              borderColor={p.border} secondaryColor={p.secondary} contentWidth={contentWidth}
+              maxImageHeight={height * 0.8} readerFontStyle={readerFontStyle}
               size={size * readerScale} lineHeight={lineHeight * readerScale} paragraphSpacing={paragraphSpacing * readerScale}
               onHeight={() => {
                 if (measuredBody.current !== bodyKey) setLaidOutBody(bodyKey)
@@ -1420,12 +1465,13 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
               jump()
             }} />}
         </>}
+      </Animated.View>
       </View>
     </ScrollView>
-    {awaitingResume && <View pointerEvents="none" testID="article-resume-placeholder"
+    {(resumeHeld || placeholderMounted) && <View pointerEvents="none" testID="article-resume-placeholder"
       style={[styles.resumePlaceholder, articleInsets, { top: headerInset + 20, width: readerWidth }]}>
       {renderTitle(true)}
-      {openingExcerpt ?? <ArticleBodySkeleton />}
+      <ArticleBodySkeleton />
     </View>}
     {!!article && !localOnly && useEdgeBlur && <GlassEdgeBlur edge="bottom" featherHeight={footerHeight + actionFeather}
       style={[styles.footerBlur, { height: footerHeight + actionFeather }]} />}
@@ -1566,7 +1612,6 @@ const styles = StyleSheet.create({
   authorName: { fontSize: 16, fontWeight: '500', flexShrink: 1 },
   pendingAuthor: { width: 90, height: 12, borderRadius: 4 },
   scrollContent: { alignSelf: 'center', width: '100%', maxWidth: 768 },
-  hiddenForResume: { opacity: 0 },
   resumePlaceholder: { position: 'absolute', alignSelf: 'center' },
   article: { paddingTop: 9, paddingBottom: 10 },
   pending: { paddingHorizontal: 12, paddingVertical: 9, marginBottom: 5, borderRadius: 8, overflow: 'hidden',

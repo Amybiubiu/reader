@@ -49,7 +49,11 @@ public final class ReedNativeMenuModule: Module {
 
     View(ReedGlassActionView.self) {
       ViewName("ReedGlassActionView")
-      Events("onPress")
+      // React Native 0.83 base views already bubble `topPress` as `onPress`.
+      // Declaring a native direct `onPress` here makes Fabric throw
+      // "Event cannot be both direct and bubbling: topPress", so this view
+      // reports its action under a distinct, non-conflicting name.
+      Events("onGlassPress")
       Prop("icon") { (view: ReedGlassActionView, icon: String?) in
         view.icon = icon
       }
@@ -82,7 +86,7 @@ public final class ReedNativeMenuModule: Module {
 }
 
 final class ReedGlassActionView: ExpoView {
-  let onPress = EventDispatcher()
+  let onGlassPress = EventDispatcher()
   let button = UIButton(type: .system)
   var icon: String? { didSet { updateConfiguration() } }
   var title: String? { didSet { updateConfiguration() } }
@@ -96,7 +100,7 @@ final class ReedGlassActionView: ExpoView {
     button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     button.isAccessibilityElement = true
     button.titleLabel?.adjustsFontForContentSizeCategory = true
-    button.addAction(UIAction { [weak self] _ in self?.onPress() }, for: .primaryActionTriggered)
+    button.addAction(UIAction { [weak self] _ in self?.onGlassPress() }, for: .primaryActionTriggered)
     addSubview(button)
   }
 

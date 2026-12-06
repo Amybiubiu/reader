@@ -15,7 +15,7 @@ export default function MainTabs() {
     sceneStyle: { backgroundColor: p.background },
   }}>
     <Tabs.Screen name="index" options={{ title: t('首页', 'Home') }} />
-    <Tabs.Screen name="for-you" options={{ title: t('为你', 'Topics') }} />
+    <Tabs.Screen name="for-you" options={{ title: t('动态', 'Brief') }} />
     <Tabs.Screen name="messages" options={{ title: t('消息', 'Messages') }} />
     <Tabs.Screen name="follow" options={{ href: null }} />
     <Tabs.Screen name="share" options={{ href: null }} />

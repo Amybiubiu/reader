@@ -7,7 +7,14 @@ import type { ReadingFontStyle } from '../lib/reading-preferences'
 type ArticlePoint = { x: number; y: number }
 type NativeTextDocument = {
   paragraphs: string[]
+  richText?: string
+  contentWidth: number
+  maxImageHeight: number
   color?: number
+  pageColor?: number
+  elevatedColor?: number
+  borderColor?: number
+  secondaryColor?: number
   size: number
   lineHeight: number
   paragraphSpacing: number
@@ -27,6 +34,9 @@ interface NativeViewProps extends ViewProps {
   onArticleDoubleTap: (event: NativeSyntheticEvent<ArticlePoint>) => void
   onVocabularyAction?: (event: NativeSyntheticEvent<PostWordHit>) => void
   onWordAnchorOffset?: (event: NativeSyntheticEvent<{ offsetY: number }>) => void
+  onLinkTap?: (event: NativeSyntheticEvent<{ url: string }>) => void
+  onImageTap?: (event: NativeSyntheticEvent<{ src: string }>) => void
+  onRichTextError?: () => void
 }
 
 const readerModule = Platform.OS === 'ios'
@@ -40,11 +50,14 @@ const readerModule = Platform.OS === 'ios'
     supportsSentenceTranslation?: boolean
     isVocabularyWord?: (text: string) => boolean
     supportsSourceSerif?: boolean
+    supportsRichText?: boolean
   }>('ReedReaderText') : null
 const NativeView = readerModule?.available === true ? requireNativeViewManager<NativeViewProps>('ReedReaderText') : null
 export const supportsArticleWebSelectionMenu = readerModule?.supportsArticleWebSelectionMenu === true
 export const NativeArticleSelectionMenu = readerModule?.supportsSelectionMenuTap === true
   ? requireNativeViewManager<ViewProps>('ReedReaderText', 'SelectionMenu') : null
+/** Rich text needs TextKit 2, so iOS 15 keeps the WebView renderer. */
+export const supportsNativeRichText = readerModule?.supportsRichText === true
 
 export function isSingleVocabularyWord(text: string) {
   if (!/\p{Script=Han}/u.test(text)) return true
@@ -71,11 +84,20 @@ export function canRenderNativeArticleText(fontStyle: ReadingFontStyle, needsVoc
 export const NativeCommentKeyboardDock = readerModule?.keyboardDockAvailable === true
   ? requireNativeViewManager<ViewProps>('ReedReaderText', 'KeyboardDock') : null
 
-export function NativeArticleText({ text, color, background, size, lineHeight, paragraphSpacing, language, fontStyle,
-  latinSerifLoaded = false, chineseSerifLoaded, selectable = true, onHeight, onDoubleTap, savedWords, wordAnchor, addVocabularyTitle, onVocabularyAction, onWordAnchorOffset }: {
-  text: string
+export function NativeArticleText({ text = '', richText, color, background, pageColor, elevatedColor, borderColor,
+  secondaryColor, contentWidth = 0, maxImageHeight = 0, size, lineHeight, paragraphSpacing, language, fontStyle,
+  latinSerifLoaded = false, chineseSerifLoaded, selectable = true, onHeight, onDoubleTap, onLink, onImage,
+  savedWords, wordAnchor, addVocabularyTitle, onVocabularyAction, onWordAnchorOffset, onRichTextError }: {
+  text?: string
+  richText?: string
   color: string
   background?: string
+  pageColor?: string
+  elevatedColor?: string
+  borderColor?: string
+  secondaryColor?: string
+  contentWidth?: number
+  maxImageHeight?: number
   size: number
   lineHeight: number
   paragraphSpacing: number
@@ -86,18 +108,31 @@ export function NativeArticleText({ text, color, background, size, lineHeight, p
   selectable?: boolean
   onHeight?: (height: number) => void
   onDoubleTap?: (point: ArticlePoint) => void
+  onLink?: (url: string) => void
+  onImage?: (url: string) => void
   savedWords?: readonly string[]
   wordAnchor?: Pick<PostWordHit, 'word' | 'character'>
   addVocabularyTitle?: string
   onVocabularyAction?: (hit: PostWordHit) => void
   onWordAnchorOffset?: (offsetY: number) => void
+  onRichTextError?: () => void
 }) {
   const [height, setHeight] = useState<number>()
   const document = useMemo<NativeTextDocument>(() => {
     const nativeColor = processColor(color)
+    const nativePage = pageColor ? processColor(pageColor) : undefined
+    const nativeElevated = elevatedColor ? processColor(elevatedColor) : undefined
+    const nativeBorder = borderColor ? processColor(borderColor) : undefined
+    const nativeSecondary = secondaryColor ? processColor(secondaryColor) : undefined
     return {
-      paragraphs: text.replace(/\r\n?/g, '\n').trim().split(/\n{2,}/),
+      paragraphs: richText ? [] : text.replace(/\r\n?/g, '\n').trim().split(/\n{2,}/),
+      ...(richText ? { richText } : {}),
+      contentWidth, maxImageHeight,
       color: typeof nativeColor === 'number' ? nativeColor >>> 0 : undefined,
+      ...(typeof nativePage === 'number' ? { pageColor: nativePage >>> 0 } : {}),
+      ...(typeof nativeElevated === 'number' ? { elevatedColor: nativeElevated >>> 0 } : {}),
+      ...(typeof nativeBorder === 'number' ? { borderColor: nativeBorder >>> 0 } : {}),
+      ...(typeof nativeSecondary === 'number' ? { secondaryColor: nativeSecondary >>> 0 } : {}),
       size, lineHeight, paragraphSpacing,
       language: language || 'zh-CN',
       fontStyle,
@@ -106,7 +141,8 @@ export function NativeArticleText({ text, color, background, size, lineHeight, p
       chineseSerifLoaded,
       selectable,
     }
-  }, [chineseSerifLoaded, color, fontStyle, language, latinSerifLoaded, lineHeight, paragraphSpacing, selectable, size, text])
+  }, [borderColor, chineseSerifLoaded, color, contentWidth, elevatedColor, fontStyle, language, latinSerifLoaded,
+    lineHeight, maxImageHeight, pageColor, paragraphSpacing, richText, secondaryColor, selectable, size, text])
   if (!NativeView) return null
 
   return <NativeView document={document} testID="native-article-text"
@@ -121,5 +157,8 @@ export function NativeArticleText({ text, color, background, size, lineHeight, p
     wordAnchor={wordAnchor}
     {...(readerModule?.supportsVocabularySelection && { addVocabularyTitle, savedWords })}
     onVocabularyAction={onVocabularyAction && (({ nativeEvent }) => onVocabularyAction(nativeEvent))}
-    onWordAnchorOffset={onWordAnchorOffset && (({ nativeEvent }) => onWordAnchorOffset(nativeEvent.offsetY))} />
+    onWordAnchorOffset={onWordAnchorOffset && (({ nativeEvent }) => onWordAnchorOffset(nativeEvent.offsetY))}
+    onLinkTap={onLink && (({ nativeEvent }) => onLink(nativeEvent.url))}
+    onImageTap={onImage && (({ nativeEvent }) => onImage(nativeEvent.src))}
+    onRichTextError={onRichTextError && (() => onRichTextError())} />
 }

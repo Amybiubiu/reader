@@ -10,9 +10,17 @@ export type WebTranslationDisplay = 'bilingual' | 'translation'
 export type ReadingFontStyle = 'serif' | 'sans' | 'sans-light'
 type ReadingSpacing = 'compact' | 'standard' | 'relaxed'
 const latinSerifName = 'SourceSerif4-Regular'
+const latinSerifBoldName = 'SourceSerif4-Bold'
+const latinSerifItalicName = 'SourceSerif4-It'
+const latinSerifBoldItalicName = 'SourceSerif4-BoldIt'
 const chineseSerifName = 'NotoSerifCJKsc-Regular'
+const chineseSerifBoldName = 'NotoSerifCJKsc-Bold'
 export const latinReadingSerifAsset = require('../../assets/reed/fonts/SourceSerif4-Regular.otf')
+export const latinReadingSerifBoldAsset = require('../../assets/reed/fonts/SourceSerif4-Bold.otf')
+export const latinReadingSerifItalicAsset = require('../../assets/reed/fonts/SourceSerif4-It.otf')
+export const latinReadingSerifBoldItalicAsset = require('../../assets/reed/fonts/SourceSerif4-BoldIt.otf')
 export const chineseReadingSerifAsset = require('../../assets/reed/fonts/ReaderSongtiSC.otf')
+export const chineseReadingSerifBoldAsset = require('../../assets/reed/fonts/ReaderSongtiSC-Bold.otf')
 
 export type ReadingPreferences = {
   appearance: 'system' | 'paper'
@@ -83,6 +91,38 @@ export function readingFontStyle(preferences: ReadingPreferences, authored?: 'sy
   return preferences.fontStyle ?? (authored === 'serif' ? 'serif' : 'sans')
 }
 
+const serifFaces = [
+  { name: latinSerifName, asset: latinReadingSerifAsset },
+  { name: latinSerifBoldName, asset: latinReadingSerifBoldAsset },
+  { name: latinSerifItalicName, asset: latinReadingSerifItalicAsset },
+  { name: latinSerifBoldItalicName, asset: latinReadingSerifBoldItalicAsset },
+  { name: chineseSerifName, asset: chineseReadingSerifAsset },
+  { name: chineseSerifBoldName, asset: chineseReadingSerifBoldAsset },
+]
+const faceLoads = new Map<string, Promise<boolean>>()
+
+// One registration per face for the whole process, shared by the preload and every screen that
+// asks for the serif. A second loadAsync would copy the multi-megabyte CJK file again.
+function loadFace(name: string, asset: number): Promise<boolean> {
+  let load = faceLoads.get(name)
+  if (!load) {
+    // A failed registration is dropped so the next screen can retry it; only successes are shared.
+    load = isLoaded(name) ? Promise.resolve(true) : loadAsync(name, asset).then(() => true, () => {
+      faceLoads.delete(name)
+      return false
+    })
+    faceLoads.set(name, load)
+  }
+  return load
+}
+
+// The article page should paint its first frame in the face it keeps. When the serif registers a
+// moment after the zoom starts, the title and body visibly swap under the reader, so the app
+// warms every cut in the background before the first article can be opened.
+export function preloadReadingSerifFonts() {
+  return Promise.all(serifFaces.map(({ name, asset }) => loadFace(name, asset)))
+}
+
 function useReadingFont(name: string, asset: number, enabled: boolean) {
   const [loaded, setLoaded] = useState<boolean | undefined>(() => isLoaded(name) || undefined)
   useEffect(() => {
@@ -92,19 +132,36 @@ function useReadingFont(name: string, asset: number, enabled: boolean) {
       return
     }
     let active = true
-    const timer = setTimeout(() => { if (active) setLoaded(false) }, 1800)
-    void loadAsync(name, asset).then(() => {
-      if (active) setLoaded(true)
-    }).catch(() => { if (active) setLoaded(false) }).finally(() => clearTimeout(timer))
+    // The bundled CJK faces are a few megabytes, so give registration more room than the
+    // Latin-only case before falling back for the first paint.
+    const timer = setTimeout(() => { if (active) setLoaded(false) }, 4000)
+    void loadFace(name, asset).then((ok) => {
+      if (active) setLoaded(ok)
+    }).finally(() => clearTimeout(timer))
     return () => { active = false; clearTimeout(timer) }
   }, [asset, enabled, name])
   return enabled ? loaded : false
 }
 
+function combined(...states: (boolean | undefined)[]): boolean | undefined {
+  if (states.some((state) => state === false)) return false
+  return states.every((state) => state === true) ? true : undefined
+}
+
+// The reader loads every cut it can use before the first article, so a heading never starts
+// with a synthetic weight and then reflows into the real face. The cuts are bundled assets;
+// a missing one fails loudly here instead of silently mixing weights.
 export function useReadingSerifFonts(enabled: boolean, hasHan = false) {
-  const latin = useReadingFont(latinSerifName, latinReadingSerifAsset, enabled)
-  const chinese = useReadingFont(chineseSerifName, chineseReadingSerifAsset, enabled && hasHan)
-  return { latin, chinese }
+  const latinRegular = useReadingFont(latinSerifName, latinReadingSerifAsset, enabled)
+  const latinBold = useReadingFont(latinSerifBoldName, latinReadingSerifBoldAsset, enabled)
+  const latinItalic = useReadingFont(latinSerifItalicName, latinReadingSerifItalicAsset, enabled)
+  const latinBoldItalic = useReadingFont(latinSerifBoldItalicName, latinReadingSerifBoldItalicAsset, enabled)
+  const chineseRegular = useReadingFont(chineseSerifName, chineseReadingSerifAsset, enabled && hasHan)
+  const chineseBold = useReadingFont(chineseSerifBoldName, chineseReadingSerifBoldAsset, enabled && hasHan)
+  return {
+    latin: combined(latinRegular, latinBold, latinItalic, latinBoldItalic),
+    chinese: combined(chineseRegular, chineseBold),
+  }
 }
 
 export type ReadingSerifFonts = ReturnType<typeof useReadingSerifFonts>
@@ -117,6 +174,24 @@ Pick<TextStyle, 'fontFamily' | 'fontWeight'> {
     return { fontFamily: fonts.latin ? latinSerifName : Platform.select({ ios: 'Georgia', default: 'serif' }) }
   }
   return { fontWeight: style === 'sans-light' ? '300' : '400' }
+}
+
+// Titles pick their serif by the characters they actually contain, so a Chinese title never waits
+// on an English article's font decision (or falls back to Heiti) when the summary language changes.
+// They ask for the bold cut directly; a weight on the regular face would only be synthesized.
+export function readingTitleStyle(style: ReadingFontStyle, language: string | undefined, hasHan: boolean,
+  fonts: ReadingSerifFonts): Pick<TextStyle, 'fontFamily' | 'fontWeight'> {
+  if (style !== 'serif') return {}
+  if (hasHan && Platform.OS === 'ios') {
+    // iOS 26 no longer ships Songti, so a system Songti name would silently fall back to Heiti.
+    if (fonts.chinese) return { fontFamily: chineseSerifBoldName, fontWeight: '400' }
+    const traditional = /-(hk|mo|tw|hant)(-|$)/i.test(language ?? '')
+    return { fontFamily: traditional ? 'Songti TC' : 'Songti SC', fontWeight: '600' }
+  }
+  if (fonts.latin) return { fontFamily: latinSerifBoldName, fontWeight: '400' }
+  return Platform.OS === 'ios'
+    ? { fontFamily: 'Georgia-Bold', fontWeight: '400' }
+    : { fontFamily: 'serif', fontWeight: '600' }
 }
 
 const paleYellow: Palette = {

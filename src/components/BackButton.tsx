@@ -27,7 +27,7 @@ export function BackButton({ label, onPress = back, overPhoto = false, tintColor
   const glass = useNativeGlass()
   if (glass && SystemGlassAction && glassDark !== undefined) return <SystemGlassAction icon="back" dark={glassDark}
     {...hasClearGlassButtons && { clearGlass }}
-    style={[styles.target, style]} buttonTestID="page-back" buttonLabel={label ?? t('返回', 'Back')} onPress={onPress} />
+    style={[styles.target, style]} buttonTestID="page-back" buttonLabel={label ?? t('返回', 'Back')} onGlassPress={onPress} />
   return <Pressable testID="page-back" accessibilityRole="button" accessibilityLabel={label ?? t('返回', 'Back')}
     onPress={onPress} style={[styles.target, style]}>
     {({ pressed }) => <>

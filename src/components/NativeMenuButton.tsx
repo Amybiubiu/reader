@@ -39,7 +39,7 @@ export const hasVocabularyGlassButton = nativeMenu?.supportsVocabularyGlassButto
 export const SystemGlassAction = nativeMenu?.supportsGlassButtons
   ? requireNativeViewManager<ViewProps & {
     icon?: 'back' | 'close' | 'vocabulary'; title?: string; dark: boolean; disabled?: boolean; clearGlass?: boolean; alignLeading?: boolean; ink?: ColorValue
-    buttonLabel: string; buttonTestID?: string; onPress: () => void
+    buttonLabel: string; buttonTestID?: string; onGlassPress: () => void
   }>('ReedNativeMenu', 'ReedGlassActionView') : null
 
 function menuItem({ id, label, symbol, destructive = false, disabled = false, selected = false, children }: NativeMenuAction): MenuItem {

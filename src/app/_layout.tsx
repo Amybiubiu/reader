@@ -9,7 +9,7 @@ import { stackBackButton } from '../components/BackButton'
 import { settingsBackground } from '../components/SettingsForm'
 import { isOfflineReadingSupported, openReadingStore } from '../learning/store'
 import { AppLocaleProvider, useI18n } from '../lib/i18n'
-import { appearancePalette, ReadingPreferencesProvider, useReadingPreferences } from '../lib/reading-preferences'
+import { appearancePalette, preloadReadingSerifFonts, ReadingPreferencesProvider, useReadingPreferences } from '../lib/reading-preferences'
 import { PaletteProvider, SessionProvider, useSystemPalette } from '../lib/state'
 import { NativeGlassProvider } from '../lib/useNativeGlass'
 
@@ -28,8 +28,14 @@ export default function Root() {
 
 function AppNavigation() {
   const { ready, locale, t } = useI18n()
-  const { ready: readingReady, preferences: { appearance } } = useReadingPreferences()
+  const { ready: readingReady, preferences: { appearance, fontStyle } } = useReadingPreferences()
   const p = appearancePalette(appearance, useSystemPalette())
+  // Articles may ask for the serif even when the reader has no explicit choice, so warm it unless
+  // they have settled on a sans face. The app stays usable while registration runs in the background.
+  const warmSerif = fontStyle !== 'sans' && fontStyle !== 'sans-light'
+  useEffect(() => {
+    if (readingReady && warmSerif) void preloadReadingSerifFonts()
+  }, [readingReady, warmSerif])
   useLayoutEffect(() => {
     if (readingReady && Platform.OS !== 'web') Appearance.setColorScheme(appearance === 'paper' ? 'light' : 'unspecified')
   }, [appearance, readingReady])

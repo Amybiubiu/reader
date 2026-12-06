@@ -79,7 +79,7 @@ export function ArticleVocabularyDialog({ word, sentence, translation, terms, sa
       </Text>
       {glass && SystemGlassAction
         ? <SystemGlassAction icon="close" dark={p.dark} ink={p.foreground} buttonLabel={closeLabel}
-          buttonTestID="offline-word-close" onPress={onClose} style={styles.close} />
+          buttonTestID="offline-word-close" onGlassPress={onClose} style={styles.close} />
         : <Pressable testID="offline-word-close" accessibilityRole="button" accessibilityLabel={closeLabel}
           onPress={onClose} style={({ pressed }) => [styles.close, { backgroundColor: p.raised }, pressed && styles.pressed]}>
           <ReedGlyph name="close" size={16} color={p.foreground} />
@@ -118,7 +118,7 @@ export function ArticleVocabularyDialog({ word, sentence, translation, terms, sa
       </Text>}
       {glass && SystemGlassAction
         ? <SystemGlassAction title={collectionAction} dark={p.dark} ink={p.foreground} buttonLabel={collectionAction} alignLeading
-          buttonTestID={collectionTestID} onPress={onToggleCollection} style={styles.nativeAction} />
+          buttonTestID={collectionTestID} onGlassPress={onToggleCollection} style={styles.nativeAction} />
         : <Pressable testID={collectionTestID} accessibilityRole="button" onPress={onToggleCollection}
           style={({ pressed }) => [styles.action, { backgroundColor: p.raised }, pressed && styles.pressed]}>
           <Text style={styles.actionLabel}>{collectionAction}</Text>

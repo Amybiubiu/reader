@@ -8,7 +8,14 @@ import UIKit
 
 struct ReaderTextDocument: Record {
   @Field var paragraphs: [String] = []
+  @Field var richText: String? = nil
+  @Field var contentWidth: CGFloat = 0
+  @Field var maxImageHeight: CGFloat = 0
   @Field var color: UIColor? = nil
+  @Field var pageColor: UIColor? = nil
+  @Field var elevatedColor: UIColor? = nil
+  @Field var borderColor: UIColor? = nil
+  @Field var secondaryColor: UIColor? = nil
   @Field var size: CGFloat = 16
   @Field var lineHeight: CGFloat = 27.52
   @Field var paragraphSpacing: CGFloat = 20
@@ -34,6 +41,10 @@ public final class ReedReaderTextModule: Module {
     Constant("keyboardDockAvailable") { true }
     Constant("supportsReadingFontStyles") { true }
     Constant("supportsSourceSerif") { true }
+    Constant("supportsRichText") {
+      if #available(iOS 16.0, *) { return true }
+      return false
+    }
     Constant("supportsVocabularySelection") {
       if #available(iOS 16.0, *) { return true }
       return false
@@ -66,7 +77,8 @@ public final class ReedReaderTextModule: Module {
     }.runOnQueue(.main)
 
     View(ReedReaderTextView.self) {
-      Events("onContentHeightChange", "onArticleDoubleTap", "onVocabularyAction", "onWordAnchorOffset")
+      Events("onContentHeightChange", "onArticleDoubleTap", "onVocabularyAction", "onWordAnchorOffset",
+        "onLinkTap", "onImageTap", "onRichTextError")
       Prop("document") { (view: ReedReaderTextView, document: ReaderTextDocument) in
         view.setDocument(document)
       }
@@ -220,7 +232,8 @@ private final class SelectableReaderTextView: UITextView {
       super.copy(sender)
       return
     }
-    UIPasteboard.general.string = selection.replacingOccurrences(of: "\n", with: "\n\n")
+    UIPasteboard.general.string = selection.replacingOccurrences(of: "\u{200B}", with: "")
+      .replacingOccurrences(of: "\n", with: "\n\n")
       .replacingOccurrences(of: "\u{2028}", with: "\n")
   }
 }
@@ -230,9 +243,13 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
   let onArticleDoubleTap = EventDispatcher()
   let onVocabularyAction = EventDispatcher()
   let onWordAnchorOffset = EventDispatcher()
+  let onLinkTap = EventDispatcher()
+  let onImageTap = EventDispatcher()
+  let onRichTextError = EventDispatcher()
   var addVocabularyTitle: String?
   private let reader: SelectableReaderTextView
   private let wordHighlight = CAShapeLayer()
+  private let decorationView = ReaderDecorationView(frame: .zero)
   private let wordPattern = try? NSRegularExpression(pattern: #"^[A-Za-z]+(?:['’‑-][A-Za-z]+)*$"#)
   private let wordTokens = try? NSRegularExpression(pattern: #"[\p{L}\p{M}]+(?:['’‑-][\p{L}\p{M}]+)*"#)
   private var savedWords = Set<String>()
@@ -245,8 +262,14 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
   private var needsMeasurement = true
   private var baselineCompensation: CGFloat = 0
   private var document: ReaderTextDocument?
+  private var textMap: ReaderTextMap?
+  private var richDecorations: [ReaderDecoration] = []
+  private var richRevision = 0
+  private var colors: ReaderColors?
   private lazy var doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
   private lazy var savedTap = UITapGestureRecognizer(target: self, action: #selector(handleSavedTap(_:)))
+  private lazy var linkTap = UITapGestureRecognizer(target: self, action: #selector(handleLinkTap(_:)))
+  private var tappedLink: URL?
 
   required init(appContext: AppContext? = nil) {
     if #available(iOS 16.0, *) {
@@ -269,6 +292,8 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     reader.textContainer.lineFragmentPadding = 0
     reader.accessibilityIdentifier = "native-article-text-content"
     reader.delegate = self
+    // Keep decorations outside the text view so UIKit can never reorder them above the text.
+    addSubview(decorationView)
     layer.addSublayer(wordHighlight)
     addSubview(reader)
 
@@ -277,6 +302,9 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     reader.addGestureRecognizer(doubleTap)
     savedTap.delegate = self
     reader.addGestureRecognizer(savedTap)
+    linkTap.numberOfTapsRequired = 1
+    linkTap.delegate = self
+    reader.addGestureRecognizer(linkTap)
   }
 
   func setDocument(_ document: ReaderTextDocument) {
@@ -284,7 +312,41 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     reader.isSelectable = document.selectable
     doubleTap.isEnabled = document.selectable
     baselineCompensation = max(0, document.size * 0.17)
-    reader.attributedText = attributedDocument(document)
+    colors = ReaderColors(document: document)
+    richRevision += 1
+
+    if let richText = document.richText {
+      if let data = richText.data(using: .utf8),
+         let rich = try? JSONDecoder().decode(RichReaderDocument.self, from: data) {
+        let result = ReaderRichRenderer(document: rich, config: document, traits: traitCollection).build()
+        reader.attributedText = result.attributed
+        textMap = result.map
+        richDecorations = result.decorations
+        for image in result.images {
+          image.onTap = { [weak self] url in
+            self?.onImageTap(["src": url])
+          }
+        }
+        if #available(iOS 16.0, *), reader.textLayoutManager == nil {
+          // TextKit 2 must not silently fall back; the rich path relies on its layout model.
+          assertionFailure("Rich reader lost its TextKit 2 layout manager")
+        }
+      } else {
+        // A malformed document must hand back to the WebView rather than show a blank article.
+        onRichTextError([:])
+        reader.attributedText = attributedDocument(document)
+        textMap = nil
+        richDecorations = []
+      }
+    } else {
+      reader.attributedText = attributedDocument(document)
+      textMap = nil
+      richDecorations = []
+    }
+    // The web reader draws links in the body ink with an underline; UITextView otherwise
+    // overrides `.link` text with its blue tint. Apply after `attributedText`, which can
+    // reset link styling on some iOS versions.
+    decorationView.decorations = richDecorations
     refreshSavedRanges()
     lastAnchorOffset = nil
     needsMeasurement = true
@@ -318,6 +380,7 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     super.layoutSubviews()
     guard bounds.width > 0 else { return }
     reader.frame = CGRect(x: 0, y: -baselineCompensation, width: bounds.width, height: bounds.height + baselineCompensation)
+    decorationView.frame = reader.frame
     if needsMeasurement || measuredWidth != bounds.width {
       let fit = reader.sizeThatFits(CGSize(width: bounds.width, height: CGFloat.greatestFiniteMagnitude))
       let scale = max(1, traitCollection.displayScale)
@@ -329,6 +392,10 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
         measuredHeight = height
         onContentHeightChange(["height": height])
       }
+    }
+    if #available(iOS 16.0, *) {
+      decorationView.refresh(textLayoutManager: reader.textLayoutManager, width: reader.bounds.width,
+                             colors: colors, revision: richRevision)
     }
     renderHighlights(savedRanges, on: wordHighlight,
                      color: UIColor(red: 101 / 255, green: 215 / 255, blue: 141 / 255, alpha: 82 / 255))
@@ -385,15 +452,72 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
 
   private func updateWordAnchor() {
     guard bounds.height > 1, let wordAnchor,
-          let range = inputRange(NSRange(location: wordAnchor.character, length: wordAnchor.word.utf16.count)),
-          let text = reader.text(in: range), normalizedWord(text) == normalizedWord(wordAnchor.word),
+          let range = anchorRange(for: wordAnchor),
           let offset = wordOffset(for: range), lastAnchorOffset != offset else { return }
     lastAnchorOffset = offset
     onWordAnchorOffset(["offsetY": offset])
   }
 
+  /// Word anchors travel in document (source) coordinates. Rich text inserts attachments,
+  /// list markers and decorative breaks, so resolve through the map before touching UIKit.
+  private func anchorRange(for anchor: ReaderWordAnchor) -> UITextRange? {
+    let wordLength = anchor.word.utf16.count
+    guard wordLength > 0 else { return nil }
+    let sourceRange = NSRange(location: anchor.character, length: wordLength)
+    if let textMap {
+      if let mapped = textMap.renderedRange(forSource: sourceRange),
+         let range = inputRange(mapped),
+         let text = reader.text(in: range), normalizedWord(text) == normalizedWord(anchor.word) {
+        return range
+      }
+      let approximate = textMap.renderedLocation(forSource: anchor.character) ?? 0
+      return nearestWordRange(anchor.word, near: approximate).flatMap(inputRange)
+    }
+    if let range = inputRange(sourceRange),
+       let text = reader.text(in: range), normalizedWord(text) == normalizedWord(anchor.word) {
+      return range
+    }
+    return nearestWordRange(anchor.word, near: anchor.character).flatMap(inputRange)
+  }
+
+  /// Legacy positions and rebuilt documents can land one word off. Prefer the occurrence
+  /// nearest to the requested location instead of dropping the anchor entirely.
+  private func nearestWordRange(_ word: String, near location: Int) -> NSRange? {
+    guard !word.isEmpty, let text = reader.text, !text.isEmpty else { return nil }
+    let source = text as NSString
+    let length = word.utf16.count
+    guard source.length >= length else { return nil }
+    var search = source.range(of: word, options: [.caseInsensitive])
+    var best: NSRange?
+    while search.location != NSNotFound {
+      if best == nil || abs(search.location - location) < abs(best!.location - location) {
+        best = search
+      }
+      let next = NSMaxRange(search)
+      guard next < source.length else { break }
+      search = source.range(of: word, options: [.caseInsensitive],
+        range: NSRange(location: next, length: source.length - next))
+    }
+    return best
+  }
+
   private func normalizedWord(_ word: String) -> String {
     word.precomposedStringWithCanonicalMapping.lowercased().replacingOccurrences(of: "’", with: "'")
+  }
+
+  func textView(_ textView: UITextView, shouldInteractWith URL: URL, in characterRange: NSRange,
+                interaction: UITextItemInteraction) -> Bool {
+    onLinkTap(["url": URL.absoluteString])
+    return false
+  }
+
+  @available(iOS 17.0, *)
+  func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
+                defaultAction: UIAction) -> UIAction? {
+    guard case let .link(url) = textItem.content else { return defaultAction }
+    return UIAction { [weak self] _ in
+      self?.onLinkTap(["url": url.absoluteString])
+    }
   }
 
   @available(iOS 16.0, *)
@@ -411,16 +535,37 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
 
   private func vocabularyHit(for range: NSRange) -> [String: Any]? {
     guard range.length <= 8000, let selection = inputRange(range), let text = reader.text(in: selection) else { return nil }
-    let excerpt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Long tokens carry zero-width break opportunities; the word handed to JS must not.
+    let excerpt = raw.replacingOccurrences(of: "\u{200B}", with: "")
     guard !excerpt.isEmpty, excerpt.rangeOfCharacter(from: .alphanumerics) != nil else { return nil }
-    let character = range.location + (text as NSString).range(of: excerpt).location
-    let wordRange = NSRange(location: character, length: excerpt.utf16.count)
-    guard let trimmedRange = inputRange(wordRange), let offset = wordOffset(for: trimmedRange) else { return nil }
-    let source = (reader.text ?? "") as NSString
-    let paragraph = source.paragraphRange(for: wordRange)
+    let renderedStart = range.location + (text as NSString).range(of: raw).location
+    let renderedRange = NSRange(location: renderedStart, length: raw.utf16.count)
+    guard let trimmedRange = inputRange(renderedRange), let offset = wordOffset(for: trimmedRange) else { return nil }
+
+    // JS stores and validates vocabulary offsets against the semantic document text,
+    // which excludes attachments and list markers. Translate before emitting the hit.
+    let source: NSString
+    let wordRange: NSRange
+    if let textMap {
+      source = textMap.sourceText as NSString
+      wordRange = textMap.sourceRange(forRendered: renderedRange)
+        ?? NSRange(location: textMap.sourceLocation(forRendered: renderedStart) ?? renderedStart,
+                   length: excerpt.utf16.count)
+    } else {
+      source = (reader.text ?? "") as NSString
+      wordRange = renderedRange
+    }
+    let character = min(max(0, wordRange.location), source.length)
+    let paragraph = source.paragraphRange(for: NSRange(location: character,
+      length: min(wordRange.length, max(0, source.length - character))))
     let contextStart = max(paragraph.location, character - 28000)
     let contextEnd = min(NSMaxRange(paragraph), NSMaxRange(wordRange) + 28000)
-    let context = source.substring(with: NSRange(location: contextStart, length: contextEnd - contextStart))
+    // The document joins blocks with "\n"; the web reader hands JS U+2028 instead,
+    // so mirror that here and keep saved passages on a single rendered line.
+    let context = source.substring(with: NSRange(location: contextStart,
+      length: max(0, contextEnd - contextStart)))
+      .replacingOccurrences(of: "\n", with: "\u{2028}")
     return ["word": excerpt, "character": character, "offsetY": offset,
             "context": ["text": context, "character": contextStart]]
   }
@@ -465,6 +610,21 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     }
   }
 
+  /// Resolves the link run under a tap. `closestPosition` also answers for taps in the margins,
+  /// so the glyph rect is checked before treating the tap as a link activation.
+  private func linkURL(at point: CGPoint) -> URL? {
+    guard let position = reader.closestPosition(to: point) else { return nil }
+    let character = reader.offset(from: reader.beginningOfDocument, to: position)
+    guard character >= 0, character < reader.textStorage.length,
+          let raw = reader.textStorage.attribute(ReaderLinkAttribute, at: character, effectiveRange: nil) as? String,
+          let url = URL(string: raw),
+          let start = reader.position(from: reader.beginningOfDocument, offset: character),
+          let end = reader.position(from: start, offset: 1),
+          let range = reader.textRange(from: start, to: end) else { return nil }
+    return reader.selectionRects(for: range).contains { $0.rect.insetBy(dx: -6, dy: -6).contains(point) }
+      ? url : nil
+  }
+
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
     if gestureRecognizer === savedTap {
       tappedSavedRange = nil
@@ -472,15 +632,32 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
       tappedSavedRange = savedRange(at: touch.location(in: reader))
       return tappedSavedRange != nil
     }
-    return gestureRecognizer !== doubleTap || (addVocabularyTitle == nil && reader.selectedRange.length == 0)
+    if gestureRecognizer === linkTap {
+      tappedLink = nil
+      guard reader.isSelectable, reader.selectedRange.length == 0 else { return false }
+      let point = touch.location(in: reader)
+      guard savedRange(at: point) == nil else { return false }
+      tappedLink = linkURL(at: point)
+      return tappedLink != nil
+    }
+    return gestureRecognizer !== doubleTap || reader.selectedRange.length == 0
   }
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                          shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
     guard let textTap = otherGestureRecognizer as? UITapGestureRecognizer, textTap !== doubleTap, textTap !== savedTap,
-          let view = textTap.view, view === reader || view.isDescendant(of: reader) else { return false }
-    if gestureRecognizer === savedTap { return textTap.numberOfTapsRequired == 1 }
-    return gestureRecognizer === doubleTap && textTap.numberOfTapsRequired == 2
+          textTap !== linkTap, let view = textTap.view, view === reader || view.isDescendant(of: reader) else {
+      return false
+    }
+    if gestureRecognizer === savedTap || gestureRecognizer === linkTap { return textTap.numberOfTapsRequired == 1 }
+    // The reaction and UIKit's own double-tap word selection recognize together; the web
+    // reader likewise reacted while the selection menu was available.
+    return false
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+    gestureRecognizer === doubleTap || otherGestureRecognizer === doubleTap
   }
 
   @objc private func handleSavedTap(_ gesture: UITapGestureRecognizer) {
@@ -490,50 +667,54 @@ final class ReedReaderTextView: ExpoView, UIGestureRecognizerDelegate, UITextVie
     onVocabularyAction(hit)
   }
 
+  @objc private func handleLinkTap(_ gesture: UITapGestureRecognizer) {
+    guard gesture.state == .recognized, let url = tappedLink else { return }
+    tappedLink = nil
+    onLinkTap(["url": url.absoluteString])
+  }
+
   @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
     guard gesture.state == .recognized else { return }
     let point = gesture.location(in: self)
     guard bounds.contains(point) else { return }
+    guard canReact(at: gesture.location(in: reader)) else { return }
     onArticleDoubleTap(["x": point.x, "y": point.y])
   }
 
+  /// The web reader ignores double taps on links, images and code; mirror those exclusions.
+  private func canReact(at point: CGPoint) -> Bool {
+    guard let position = reader.closestPosition(to: point) else { return true }
+    let character = reader.offset(from: reader.beginningOfDocument, to: position)
+    guard character >= 0, character < reader.textStorage.length else { return true }
+    if reader.textStorage.attribute(.attachment, at: character, effectiveRange: nil) != nil { return false }
+    if reader.textStorage.attribute(ReaderCodeAttribute, at: character, effectiveRange: nil) != nil { return false }
+    return savedRange(at: point) == nil && linkURL(at: point) == nil
+  }
+
   private func attributedDocument(_ document: ReaderTextDocument) -> NSAttributedString {
-    let fontSize = max(1, document.size)
-    let serif = document.fontStyle.map { $0 == "serif" } ?? document.serif
-    let light = document.fontStyle == "sans-light" && traitCollection.accessibilityContrast != .high
-      && traitCollection.legibilityWeight != .bold
-    let system = UIFont.systemFont(ofSize: fontSize, weight: light ? .light : .regular)
-    let readingSerif = document.latinSerifLoaded ? UIFont(name: "SourceSerif4-Regular", size: fontSize) : nil
-    let latin = serif
-      ? readingSerif ?? UIFont(name: "Georgia", size: fontSize) ?? system
-      : system
-    let locale = document.language.lowercased()
-    let region = locale.contains("-hk") || locale.contains("-mo") ? "HK"
-      : (locale.contains("hant") || locale.contains("-tw") ? "TC" : "SC")
-    let chineseFamily = "PingFang\(region)"
-    let songtiFamily = region == "SC" ? "STSongti-SC-Regular" : "STSongti-TC-Regular"
-    let regularChinese = "\(chineseFamily)-Regular"
-    let serifFallback = document.chineseSerifLoaded ? ["NotoSerifCJKsc-Regular"] : []
-    let preferredChinese = serif ? [songtiFamily] + serifFallback + [regularChinese]
-      : light ? ["\(chineseFamily)-Light", regularChinese] : [regularChinese]
-    let chinese = preferredChinese.lazy.compactMap { UIFont(name: $0, size: fontSize) }.first ?? latin
+    // Plain text goes through the same system-font resolver as rich text so switching
+    // renderers never changes the typeface the reader chose.
+    let fonts = ReaderFontManager(document: document, traits: traitCollection)
+    let fontSize = fonts.baseSize
     let style = NSMutableParagraphStyle()
     style.lineBreakMode = .byWordWrapping
     style.lineBreakStrategy = .standard
     style.minimumLineHeight = max(1, document.lineHeight.rounded(.down))
     style.maximumLineHeight = style.minimumLineHeight
     style.paragraphSpacing = max(0, document.paragraphSpacing)
-    style.usesDefaultHyphenation = locale == "en" || locale.hasPrefix("en-")
+    style.usesDefaultHyphenation = document.language.lowercased() == "en"
+      || document.language.lowercased().hasPrefix("en-")
 
     // Soft breaks keep the source line within its paragraph, so paragraph spacing is applied only at blank lines.
     let plain = document.paragraphs.map { $0.replacingOccurrences(of: "\n", with: "\u{2028}") }.joined(separator: "\n")
     let attributed = NSMutableAttributedString(string: plain, attributes: [
-      .font: latin,
+      .font: fonts.latin(size: fontSize, bold: false, italic: false),
       .foregroundColor: document.color ?? UIColor.label,
       .paragraphStyle: style,
       NSAttributedString.Key(kCTLanguageAttributeName as String): document.language
     ])
-    applyMixedScriptTypography(to: attributed, text: plain, chinese: chinese, ideographGap: fontSize * 0.125)
+    applyMixedScriptTypography(to: attributed, text: plain,
+      chinese: fonts.chinese(size: fontSize, bold: false), ideographGap: fontSize * 0.125)
     return attributed
   }
 

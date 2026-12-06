@@ -5,7 +5,7 @@ import { SettingsChoice, SettingsForm, SettingsSection } from '../components/Set
 import { Text } from '../components/ui'
 import { useI18n } from '../lib/i18n'
 import { appearancePalette, readingFontStyle, readingMetrics, readingSizes, readingSpacingOptions, readingTextStyle,
-  useReadingPreferences, useReadingSerifFonts } from '../lib/reading-preferences'
+  readingTitleStyle, useReadingPreferences, useReadingSerifFonts } from '../lib/reading-preferences'
 import { formatReadingSentences } from '../lib/reading-sentences'
 import { usePalette, useSession } from '../lib/state'
 
@@ -36,9 +36,10 @@ export default function ReadingSettings() {
   return <SettingsForm testID="reading-appearance-form">
     <View style={[styles.preview, { backgroundColor: sample.background, borderColor: sample.border, paddingHorizontal: margin }]}
       testID="reading-settings-preview">
-      <Text accessibilityRole="header" dynamicTypeRamp="title3" style={[styles.previewTitle, {
-        color: sample.foreground, fontSize: size + 2, lineHeight: (size + 2) * 1.4,
-      }]}>{t('河岸清晨', 'Morning by the River')}</Text>
+      <Text accessibilityRole="header" dynamicTypeRamp="title3" style={[styles.previewTitle,
+        readingTitleStyle(font, locale, /\p{Script=Han}/u.test(t('河岸清晨', 'Morning by the River')), serifFonts), {
+          color: sample.foreground, fontSize: size + 2, lineHeight: (size + 2) * 1.4,
+        }]}>{t('河岸清晨', 'Morning by the River')}</Text>
       <View style={styles.previewText}>
         {!showNativePreview && paragraphs.map((paragraph, index) => <Text key={paragraph} style={[typography, {
           color: sample.foreground, fontSize: size, lineHeight, marginTop: index ? paragraphSpacing : 0,

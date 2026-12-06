@@ -421,7 +421,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const openVocabulary = () => router.push('/vocabulary')
   const vocabularyControl = showVocabulary && (glass && SystemGlassAction && hasVocabularyGlassButton
     ? <SystemGlassAction icon="vocabulary" dark={glassDark}
-      style={styles.iconButton} buttonTestID="profile-vocabulary" buttonLabel={vocabularyLabel} onPress={openVocabulary} />
+      style={styles.iconButton} buttonTestID="profile-vocabulary" buttonLabel={vocabularyLabel} onGlassPress={openVocabulary} />
     : <Pressable testID="profile-vocabulary" accessibilityRole="button" accessibilityLabel={vocabularyLabel}
       onPress={openVocabulary} style={styles.iconButton}>
       {({ pressed }) => <>
@@ -530,7 +530,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
       <Text accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
         style={[styles.followText, styles.measureOnly]}>{followLabel}</Text>
       <SystemGlassAction style={StyleSheet.absoluteFill} title={followLabel} buttonLabel={followLabel}
-        buttonTestID="profile-primary-action" dark={p.dark} disabled={busy} onPress={onFollow} />
+        buttonTestID="profile-primary-action" dark={p.dark} disabled={busy} onGlassPress={onFollow} />
     </View>
     : <GlassPressable accessibilityRole="button" disabled={busy} accessibilityState={{ disabled: busy, busy }}
       onPress={onFollow} style={({ pressed }) => [styles.follow, styles.followFallback, {

@@ -8,6 +8,7 @@
     "ios": "expo run:ios",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
+    "check:fonts": "node scripts/check-reader-fonts.mjs",
     "postinstall": "node scripts/patch-native-zoom.cjs && node scripts/patch-article-webview-menu.cjs"
   },
   "dependencies": {
