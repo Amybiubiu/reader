@@ -8,6 +8,7 @@ import { useNativeGlass } from '../lib/useNativeGlass'
 const readerMaterial = Platform.OS === 'ios'
   ? requireOptionalNativeModule<{
     supportsHomeHeaderBackdrop?: boolean
+    supportsDockFeather?: boolean
     supportsSystemHomeScrollEdge?: boolean
     supportsSoftScrollEdgeStyle?: boolean
     supportsProfileEdgeTail?: boolean
@@ -15,7 +16,7 @@ const readerMaterial = Platform.OS === 'ios'
   }>('ReedProfileMaterial') : null
 const EdgeMaterialView = readerMaterial?.supportsHomeHeaderBackdrop
   ? requireNativeViewManager<ViewProps & {
-    variant: 'homeLight' | 'homeDark'
+    variant: 'homeLight' | 'homeDark' | 'dockLight' | 'dockDark'
     featherHeight: number
   }>('ReedProfileMaterial') : null
 
@@ -34,15 +35,17 @@ export const SystemHomeChannelLabel = readerMaterial?.supportsHomeScrollEdgeLabe
     title: string; ink: string; scalesText: boolean; pointSize?: number; medium?: boolean; edgeTail?: number
   }>('ReedProfileMaterial', 'ReedHomeChannelLabelView') : null
 
-export function GlassEdgeBlur({ edge = 'top', featherHeight, style }: {
+export function GlassEdgeBlur({ edge = 'top', surface = 'default', featherHeight, style }: {
   edge?: 'top' | 'bottom'
+  surface?: 'default' | 'dock'
   featherHeight: number
   style: StyleProp<ViewStyle>
 }) {
   const p = usePalette()
   const glass = useNativeGlass()
   if (!glass || !EdgeMaterialView) return null
-  const variant = p.dark ? 'homeDark' : 'homeLight'
+  const dock = surface === 'dock' && readerMaterial?.supportsDockFeather
+  const variant = dock ? (p.dark ? 'dockDark' : 'dockLight') : (p.dark ? 'homeDark' : 'homeLight')
   return <EdgeMaterialView pointerEvents="none" accessible={false} accessibilityElementsHidden
     importantForAccessibility="no-hide-descendants" variant={variant}
     featherHeight={featherHeight} style={[style, edge === 'bottom' && { transform: [{ scaleY: -1 }] }]} />

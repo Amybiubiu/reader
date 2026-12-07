@@ -9,6 +9,7 @@ public final class ReedProfileMaterialModule: Module {
     Constant("supportsBrowserChrome") { true }
     Constant("supportsHomeHeaderBackdrop") { true }
     Constant("supportsToolbarFeather") { true }
+    Constant("supportsDockFeather") { true }
     Constant("supportsSystemHomeScrollEdge") {
       if #available(iOS 26, *) { return true }
       return false
@@ -21,7 +22,7 @@ public final class ReedProfileMaterialModule: Module {
       return false
     }
     Constant("supportsCompactSwiftUITabs") { true }
-    Constant("floatingTabBarHeight") { Double(tabDockControlSize) }
+    Constant("floatingTabBarHeight") { Double(tabDockHostHeight) }
     Constant("supportsProfileGradient") { true }
     AsyncFunction("sampleSiteArtwork") { (image: SharedRef<UIImage>) -> [Int]? in
       siteArtworkPixels(image.ref)
@@ -303,7 +304,8 @@ struct ReedTabItem: Record, Identifiable {
   @Field var symbol = ""
 }
 
-private let tabDockControlSize: CGFloat = 52
+private let tabDockControlSize: CGFloat = 56
+private let tabDockHostHeight: CGFloat = 64
 
 @MainActor
 private final class ReedTabBarState: ObservableObject {
@@ -357,99 +359,131 @@ final class ReedSwiftUITabBarView: ExpoView {
 private struct ReedCompactTabBar: View {
   @ObservedObject var state: ReedTabBarState
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @Namespace private var selection
+  @State private var visualSelection: String?
   let select: (String) -> Void
   let publish: () -> Void
 
   var body: some View {
-    let ink = Color(uiColor: state.ink)
-    GlassEffectContainer(spacing: 4) {
-      HStack(spacing: 10) {
-        HStack(spacing: 0) {
-          ForEach(state.items) { item in
-            let selected = item.id == state.selectedRoute
-            Button {
-              select(item.id)
-            } label: {
-              glyph(ReedNavigationGlyph.tab(item.id, selected: selected), symbol: item.symbol)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .background {
-                  if selected {
-                    Capsule().fill(ink.opacity(0.12)).matchedGeometryEffect(id: "selection", in: selection)
-                  }
-                }
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(item.title)
-            .accessibilityIdentifier("reader-tab-\(item.id)")
-            .accessibilityAddTraits(selected ? .isSelected : [])
-          }
-        }
-        .padding(4)
-        .frame(maxWidth: 272)
-        .glassEffect(.regular.interactive(), in: Capsule())
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: state.selectedRoute)
+    GlassEffectContainer(spacing: 0) { controls }
+  }
 
-        Button(action: publish) {
-          glyph(ReedNavigationGlyph.add, symbol: "plus")
-            .frame(width: tabDockControlSize, height: tabDockControlSize)
-            .contentShape(Circle())
+  private func dockRim<S: InsettableShape>(_ shape: S) -> some View {
+    let rim = LinearGradient(
+      stops: [
+        .init(color: .primary.opacity(0.25), location: 0),
+        .init(color: .primary.opacity(0.06), location: 0.32),
+        .init(color: .primary.opacity(0.06), location: 0.68),
+        .init(color: .primary.opacity(0.23), location: 1),
+      ],
+      startPoint: .topLeading,
+      endPoint: .bottomTrailing
+    )
+    return shape.strokeBorder(rim, lineWidth: 0.5).allowsHitTesting(false)
+  }
+
+  private var controls: some View {
+    let ink = Color(uiColor: state.ink)
+    let activeRoute = visualSelection ?? state.selectedRoute
+    return HStack(spacing: 10) {
+      HStack(spacing: 0) {
+        ForEach(state.items) { item in
+          let selected = item.id == activeRoute
+          Button {
+            // Move the selection bubble on touch instead of waiting for the
+            // navigator round trip, so the bar always responds like the system bar.
+            if !reduceMotion { UISelectionFeedbackGenerator().selectionChanged() }
+            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.8)) {
+              visualSelection = item.id
+            }
+            select(item.id)
+          } label: {
+            VStack(spacing: 2) {
+              glyph(ReedNavigationGlyph.tab(item.id), symbol: item.symbol, size: 25)
+              Text(item.title)
+                .font(.caption2.weight(.medium))
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: tabDockControlSize - 8)
+            .contentShape(Capsule())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(item.title)
+          .accessibilityIdentifier("reader-tab-\(item.id)")
+          .accessibilityAddTraits(selected ? .isSelected : [])
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
-        .accessibilityLabel(state.publishTitle)
-        .accessibilityIdentifier("reader-publish")
       }
-      .foregroundStyle(ink)
-      .padding(.horizontal, 16)
+      .padding(4)
+      .frame(maxWidth: 272)
+      .background(alignment: .topLeading) {
+        // One bubble for the whole bar, positioned by the active index. Keeping it a
+        // single view lets it slide continuously instead of fading out and in.
+        GeometryReader { proxy in
+          let count = max(state.items.count, 1)
+          let slot = (proxy.size.width - 8) / CGFloat(count)
+          let index = max(state.items.firstIndex { $0.id == activeRoute } ?? 0, 0)
+          Capsule()
+            .fill(ink.opacity(0.09))
+            .frame(width: slot, height: tabDockControlSize - 8)
+            .offset(x: 4 + slot * CGFloat(index), y: 4)
+            .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.8), value: activeRoute)
+        }
+      }
+      .glassEffect(.regular.interactive(), in: Capsule())
+      .overlay { dockRim(Capsule()) }
+
+      Button(action: publish) {
+        glyph(ReedNavigationGlyph.add, symbol: "plus")
+          .frame(width: tabDockControlSize, height: tabDockControlSize)
+          .contentShape(Circle())
+      }
+      .buttonStyle(.plain)
+      .glassEffect(.regular.interactive(), in: Circle())
+      .overlay { dockRim(Circle()) }
+      .accessibilityLabel(state.publishTitle)
+      .accessibilityIdentifier("reader-publish")
+    }
+    .foregroundStyle(ink)
+    .padding(.horizontal, 16)
+    .padding(.vertical, 4)
+    .onChange(of: state.selectedRoute) { _, route in
+      // Keep external changes (deep links, back navigation) in sync without replaying the tap spring.
+      if visualSelection != route { visualSelection = route }
     }
   }
 
   @ViewBuilder
-  private func glyph(_ artwork: UIImage?, symbol: String) -> some View {
+  private func glyph(_ artwork: UIImage?, symbol: String, size: CGFloat = 30) -> some View {
     if let artwork {
-      Image(uiImage: artwork)
+      Image(uiImage: artwork).resizable().scaledToFit().frame(width: size, height: size)
     } else {
-      Image(systemName: symbol).font(.system(size: 22, weight: .medium))
+      Image(systemName: symbol).font(.system(size: size * 0.73, weight: .medium))
+        .frame(width: size, height: size)
     }
   }
 }
 
 @MainActor
 private enum ReedNavigationGlyph {
-  static func tab(_ route: String, selected: Bool) -> UIImage? {
-    let name: String
+  static func tab(_ route: String) -> UIImage? {
     switch route {
-    case "for-you": name = "compass"
-    case "messages": name = "bell"
-    default: name = "home"
+    case "for-you": return images["compass"]
+    case "messages": return images["bell"]
+    default: return images["home"]
     }
-    return (selected ? images[name + "-fill"] : nil) ?? images[name]
   }
 
   static var add: UIImage? { images["plus"] }
 
-  // The supplied canvases have different amounts of transparent padding.
-  private static let inkHeights: [String: CGFloat] = [
-    "home": 55, "home-fill": 55, "compass": 60, "compass-fill": 60,
-    "bell": 54, "bell-fill": 54, "plus": 54,
-  ]
   private static let images: [String: UIImage] = {
     guard let bundleURL = Bundle.main.url(forResource: "ReedKubaiIcons", withExtension: "bundle"),
           let bundle = Bundle(url: bundleURL) else { return [:] }
-    let canvas = CGSize(width: 30, height: 30)
-    return Dictionary(uniqueKeysWithValues: inkHeights.compactMap { name, inkHeight in
+    return Dictionary(uniqueKeysWithValues: ["home", "compass", "bell", "plus"].compactMap { name in
       guard let url = bundle.url(forResource: name, withExtension: "png"),
-            let image = UIImage(contentsOfFile: url.path) else { return nil }
-      let side = canvas.width * 54 / inkHeight
-      let inset = (canvas.width - side) / 2
-      let format = UIGraphicsImageRendererFormat()
-      format.scale = 3
-      let artwork = UIGraphicsImageRenderer(size: canvas, format: format).image { _ in
-        image.draw(in: CGRect(x: inset, y: inset, width: side, height: side))
-      }
+            let image = UIImage(contentsOfFile: url.path), let pixels = image.cgImage else { return nil }
+      let artwork = UIImage(cgImage: pixels, scale: 3, orientation: .up)
       return (name, artwork.withRenderingMode(.alwaysTemplate))
     })
   }()
@@ -467,8 +501,12 @@ final class ReedProfileMaterialView: ExpoView {
     variant == "toolbarLight" || variant == "toolbarDark"
   }
 
+  private var usesDockMask: Bool {
+    variant == "dockLight" || variant == "dockDark"
+  }
+
   private var usesFeatherMask: Bool {
-    variant == "homeLight" || variant == "homeDark" || usesToolbarMask
+    variant == "homeLight" || variant == "homeDark" || usesToolbarMask || usesDockMask
   }
 
   required init(appContext: AppContext? = nil) {
@@ -495,7 +533,7 @@ final class ReedProfileMaterialView: ExpoView {
     guard variant != value else { return }
     variant = value
     if usesFeatherMask {
-      let dark = value == "homeDark" || value == "toolbarDark"
+      let dark = value == "homeDark" || value == "toolbarDark" || value == "dockDark"
       let toolbar = usesToolbarMask
       let blur: UIBlurEffect.Style = toolbar
         ? (dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
@@ -507,8 +545,12 @@ final class ReedProfileMaterialView: ExpoView {
       material.clipsToBounds = false
       // Match the feed surface at the opaque edge while keeping the wash inside the feather.
       let feedSurface = dark ? UIColor(red: 21 / 255, green: 23 / 255, blue: 21 / 255, alpha: 1) : .white
-      material.contentView.backgroundColor = toolbar ? feedSurface.withAlphaComponent(0.48)
-        : (dark ? UIColor.black.withAlphaComponent(0.10) : UIColor.white.withAlphaComponent(0.13))
+      if toolbar || usesDockMask {
+        material.contentView.backgroundColor = feedSurface.withAlphaComponent(toolbar ? 0.48 : 0.42)
+      } else {
+        material.contentView.backgroundColor = dark ? UIColor.black.withAlphaComponent(0.10)
+          : UIColor.white.withAlphaComponent(0.13)
+      }
       layer.cornerRadius = 0
       layer.borderWidth = 0
       layer.shadowOpacity = 0
@@ -572,9 +614,18 @@ final class ReedProfileMaterialView: ExpoView {
     let format = UIGraphicsImageRendererFormat()
     format.scale = 2
     let renderer = UIGraphicsImageRenderer(size: CGSize(width: 1, height: size.height), format: format)
-    // Release the material quickly below Home's tabs so the moving feed regains definition.
-    let stops: [CGFloat] = usesToolbarMask ? [0, 0.24, 0.60, 1] : [0, 0.36, 0.72, 1]
-    let alpha: [CGFloat] = usesToolbarMask ? [1, 0.40, 0.08, 0] : [1, 0.79, 0.27, 0]
+    let stops: [CGFloat]
+    let alpha: [CGFloat]
+    if usesDockMask {
+      stops = [0, 0.28, 0.60, 0.83, 1]
+      alpha = [1, 0.97, 0.52, 0.10, 0]
+    } else if usesToolbarMask {
+      stops = [0, 0.24, 0.60, 1]
+      alpha = [1, 0.40, 0.08, 0]
+    } else {
+      stops = [0, 0.36, 0.72, 1]
+      alpha = [1, 0.79, 0.27, 0]
+    }
     homeMask.image = renderer.image { rendererContext in
       let colors = alpha.map { UIColor.white.withAlphaComponent($0).cgColor } as CFArray
       guard let gradient = CGGradient(colorsSpace: nil, colors: colors, locations: stops) else { return }

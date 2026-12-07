@@ -1,13 +1,10 @@
 import { Image } from 'expo-image'
 
-// Kubai Line 0.21.1, rendered at 3× from the library's outline and fill variants.
 const glyphs = {
+  // Reed's outline tab icons. Most of the remaining glyphs are from Kubai Line 0.21.1.
   home: require('../../modules/reed-profile-material/ios/Resources/Kubai/home.png'),
-  'home-active': require('../../modules/reed-profile-material/ios/Resources/Kubai/home-fill.png'),
   'for-you': require('../../modules/reed-profile-material/ios/Resources/Kubai/compass.png'),
-  'for-you-active': require('../../modules/reed-profile-material/ios/Resources/Kubai/compass-fill.png'),
   notifications: require('../../modules/reed-profile-material/ios/Resources/Kubai/bell.png'),
-  'notifications-active': require('../../modules/reed-profile-material/ios/Resources/Kubai/bell-fill.png'),
   add: require('../../modules/reed-profile-material/ios/Resources/Kubai/plus.png'),
   rss: require('../../assets/reed/icons/rss.png'),
   search: require('../../modules/reed-profile-material/ios/Resources/Kubai/search.png'),
