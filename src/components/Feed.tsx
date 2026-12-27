@@ -4,8 +4,8 @@ import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from '
 import { Alert, Animated, Easing, Platform, StyleSheet, View, findNodeHandle, type FlatList, type ListRenderItem, type ViewToken } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useReaderTabBarInset } from './ReedTabBar'
-import { api, assertSuccess, message, type Article } from '../lib/api'
-import { nextArticleReaction, type ArticleReaction, type ArticleVote } from '../lib/articleReactions'
+import { api, message, type Article } from '../lib/api'
+import { nextArticleReaction, sendArticleReaction, type ArticleReaction, type ArticleVote } from '../lib/articleReactions'
 import { type FeedKind, useFeed } from '../lib/feed'
 import { usePalette, useSession } from '../lib/state'
 import { useReduceMotion } from './AnchoredMenu'
@@ -184,9 +184,7 @@ export const Feed = memo(function Feed({
     if (shouldLeave) setLeaving((previous) => new Set([...previous, id]))
     else changeReaction(value)
     try {
-      assertSuccess(await api(path, {
-        method: 'POST', body: { articleId: id, recommId }, signal: controller.signal,
-      }))
+      await sendArticleReaction(path, id, recommId, controller.signal)
       if (shouldLeave && !reduceMotion) {
         const remaining = Math.max(0, dismissDuration - (Date.now() - start))
         if (remaining) await new Promise<void>((resolve) => setTimeout(resolve, remaining))

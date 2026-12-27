@@ -18,6 +18,7 @@ import { Avatar, Icon, MenuGlyph, Page, Text, openUrl } from '../components/ui'
 import { useOfflineImage } from '../learning/offline-media'
 import { isOfflineReadingSupported, openReadingStore } from '../learning/store'
 import { ApiError, api, assertSuccess, message, origin, webUrl, type Article, type User } from '../lib/api'
+import { setUserFollow } from '../lib/follow'
 import { useProfileResource, type ProfileDetails } from '../lib/profile-resource'
 import { useResource } from '../lib/resource'
 import { PaletteProvider, useAllowTextScaling, usePalette, useSession } from '../lib/state'
@@ -358,7 +359,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     if (!value || busy || !requireUser()) return
     setBusy(true)
     try {
-      assertSuccess(await api(value.hasFollow ? '/cancelFollow' : '/follow', { method: 'POST', body: { followUserId: value.userId } }))
+      await setUserFollow(value.userId, !value.hasFollow)
       profile.setValue({ ...value, hasFollow: !value.hasFollow })
     } catch (error) { Alert.alert(message(error, locale)) }
     finally { setBusy(false) }

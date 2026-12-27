@@ -38,17 +38,16 @@ function Placeholder({ width, height, color }: { width: DimensionValue; height: 
   return <View style={[styles.line, { width, height, backgroundColor: color }]} />
 }
 
-export function ArticleDetailError({ label, retry }: {
+export function ArticleDetailError({ label, action }: {
   label: string
-  retry?: () => void
+  action?: { label: string; onPress: () => void }
 }) {
   const p = usePalette()
-  const { t } = useI18n()
   return <View style={styles.error}>
     <Image source={require('../../assets/reed/icons/article-unavailable.svg')} contentFit="contain" style={styles.errorIcon} />
     <Text accessibilityRole="alert" style={[styles.errorText, { color: p.dark ? p.secondary : '#5e5e58' }]}>{label}</Text>
-    {retry && <Pressable accessibilityRole="button" onPress={retry} hitSlop={8}>
-      <Text style={[styles.retry, { color: p.link }]}>{t('重新加载', 'Try again')}</Text>
+    {action && <Pressable accessibilityRole="button" onPress={action.onPress} hitSlop={8}>
+      <Text style={[styles.retry, { color: p.link }]}>{action.label}</Text>
     </Pressable>}
   </View>
 }

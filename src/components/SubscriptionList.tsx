@@ -1,7 +1,8 @@
 import { router } from 'expo-router'
 import { useRef, useState } from 'react'
 import { Alert, Pressable, StyleSheet, View } from 'react-native'
-import { api, assertSuccess, message, type User } from '../lib/api'
+import { message, type User } from '../lib/api'
+import { setUserFollow } from '../lib/follow'
 import { usePalette, useSession } from '../lib/state'
 import { Avatar, Button, Icon, Text } from './ui'
 import { useI18n } from '../lib/i18n'
@@ -63,7 +64,7 @@ export function SubscriptionRow({ item, followed = false, onFollowChange, hideFo
     pending.current = true
     setLoading(true)
     try {
-      assertSuccess(await api(selected ? '/cancelFollow' : '/follow', { method: 'POST', body: { followUserId: item.userId } }))
+      await setUserFollow(item.userId, !selected)
       if (onFollowChange) onFollowChange(item.userId, !selected)
       else setLocalSelected(!selected)
     } catch (error) { Alert.alert(message(error, locale)) }

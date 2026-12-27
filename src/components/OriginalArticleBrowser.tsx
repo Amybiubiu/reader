@@ -48,6 +48,7 @@ type Props = {
   onMenuChange: (menu: BrowserMenuControls) => void
   onClose: () => void
   onPageDrag: (sample: ArticlePageDrag) => void
+  onViewPortion?: (portion: number) => void
 }
 
 type PageTouch = {
@@ -56,7 +57,7 @@ type PageTouch = {
 
 export function OriginalArticleBrowser({
   url, sheetTop, sheetTranslation, collapsedTop, minimizedTop, visible = sheetTop > 0,
-  interactive = visible, focusAllowed, pageDragging = false, obscuredHeight, minimized, translateToEnglish, onMenuChange, onClose, onPageDrag,
+  interactive = visible, focusAllowed, pageDragging = false, obscuredHeight, minimized, translateToEnglish, onMenuChange, onClose, onPageDrag, onViewPortion,
 }: Props) {
   const p = usePalette()
   const { locale, t } = useI18n()
@@ -85,6 +86,19 @@ export function OriginalArticleBrowser({
   const progressScale = useRef(new Animated.Value(initialBrowserLoad.progress)).current
   const progressOpacity = useRef(new Animated.Value(1)).current
   const fallbackTouch = useRef<PageTouch | null>(null)
+  const pageHeight = useRef(0)
+  const measurePage = focusAllowed && visible && load.phase === 'ready' && !!onViewPortion
+  // A preloaded or single-screen document can become visible without a scroll event.
+  useEffect(() => {
+    if (!measurePage) return
+    browser.current?.injectJavaScript(`(() => {
+      const root = document.scrollingElement;
+      if (!root || !root.scrollHeight) return;
+      window.ReactNativeWebView.postMessage('reed-viewport:' + JSON.stringify([
+        root.scrollTop / root.scrollHeight, innerHeight / root.scrollHeight
+      ]));
+    })(); true;`)
+  }, [measurePage, current, obscuredHeight])
   const finishPageTouch = useCallback((phase: 'end' | 'cancel', time = 0) => {
     const touch = fallbackTouch.current
     fallbackTouch.current = null
@@ -298,7 +312,24 @@ export function OriginalArticleBrowser({
     contentInset={obscuredHeight === undefined ? undefined : { bottom: obscuredHeight }}
     style={styles.fill}
     originWhitelist={['*']}
-    onMessage={Platform.OS === 'ios' ? undefined : onTranslationMessage}
+    onLayout={({ nativeEvent }) => { pageHeight.current = nativeEvent.layout.height }}
+    onScroll={measurePage ? ({ nativeEvent: { contentOffset, layoutMeasurement, contentSize } }) => {
+      if (contentSize.height > 0) onViewPortion?.((contentOffset.y + layoutMeasurement.height - (obscuredHeight ?? 0)) / contentSize.height)
+    } : undefined}
+    onMessage={(event) => {
+      const { data } = event.nativeEvent
+      if (!data.startsWith('reed-viewport:')) {
+        if (Platform.OS !== 'ios') onTranslationMessage(event)
+        return
+      }
+      if (!measurePage || data.length > 128 || !pageHeight.current) return
+      try {
+        const [offset, viewport] = JSON.parse(data.slice('reed-viewport:'.length))
+        if (Number.isFinite(offset) && Number.isFinite(viewport)) {
+          onViewPortion?.(offset + viewport * (1 - (obscuredHeight ?? 0) / pageHeight.current))
+        }
+      } catch { /* Ignore unrelated messages from external pages. */ }
+    }}
     onShouldStartLoadWithRequest={({ url: candidate }) => !!webUrl(candidate)}
     onOpenWindow={({ nativeEvent: { targetUrl } }) => {
       if (acceptsInput) openPage(targetUrl)

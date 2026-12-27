@@ -5,15 +5,27 @@ import { Alert, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Icon, Page, Text, back } from '../components/ui'
 import { api, assertSuccess, message } from '../lib/api'
+import { hideComment } from '../lib/hidden-comments'
 import { useI18n } from '../lib/i18n'
 import { pickPhoto, uploadPhoto } from '../lib/photos'
 import { usePalette, useSession } from '../lib/state'
+
+const reasons = [
+  ['侵权', 'Copyright infringement'],
+  ['色情低俗', 'Sexual or vulgar content'],
+  ['不实信息', 'False information'],
+  ['违法违规', 'Illegal or prohibited content'],
+  ['广告', 'Spam or advertising'],
+  ['人身攻击', 'Harassment'],
+  ['其他', 'Other'],
+] as const
 
 export function FeedbackForm({ articleId, commentId, userId }: { articleId?: string; commentId?: string; userId?: string }) {
   const p = usePalette()
   const { t, locale, formatNumber } = useI18n()
   const { bottom } = useSafeAreaInsets()
-  const { requireUser } = useSession()
+  const { user, requireUser } = useSession()
+  const [category, setCategory] = useState<typeof reasons[number][0]>()
   const [content, setContent] = useState('')
   const [contact, setContact] = useState('')
   const [busy, setBusy] = useState(false)
@@ -25,16 +37,20 @@ export function FeedbackForm({ articleId, commentId, userId }: { articleId?: str
     : userId ? { path: '/report/user', target: { userId: Number(userId) }, title: t('举报用户', 'Report User') }
     : articleId ? { path: '/report/article', target: { articleId: Number(articleId) }, title: t('举报文章', 'Report Article') }
     : undefined
+  const customReason = category === '其他'
+  const reason = customReason ? content.trim() : category
+  const canSubmit = report ? !!reason : !!content.trim() && images.length > 0
   async function submit() {
-    if (!content.trim() || busy || uploading || !requireUser()) return
+    if (!canSubmit || busy || uploading || !requireUser()) return
     setBusy(true)
     try {
       const path = report?.path || '/report/feedback'
-      const body = report ? { ...report.target, reason: content.trim() }
+      const body = report ? { ...report.target, reason }
         : { content: content.trim(), images, contact: contact.trim() || undefined }
-      const result = await api<{ status?: string; message?: string }>(path, { method: 'POST', body })
+      const result = await api<{ status?: string; success?: boolean; message?: string }>(path, { method: 'POST', body })
       assertSuccess(result)
-      if (result?.status === 'failed') throw new Error(result.message || t('提交失败', 'Submission failed'))
+      if (result?.status === 'failed' || result?.success === false) throw new Error(result.message || t('提交失败', 'Submission failed'))
+      if (commentId && user) await hideComment(user.userId, Number(commentId))
       Alert.alert(t('已提交', 'Submitted'))
       back()
     } catch (error) { Alert.alert(message(error, locale)) }
@@ -51,20 +67,25 @@ export function FeedbackForm({ articleId, commentId, userId }: { articleId?: str
     } catch (error) { Alert.alert(message(error, locale)) }
     finally { setUploading(false) }
   }
-  const canSubmit = !!content.trim() && (report ? true : images.length > 0)
   return <Page>
     <Stack.Screen options={{ title: report?.title || t('意见反馈', 'Feedback') }} />
     <View style={styles.container}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: bottom + 100 }]}>
+      <ScrollView automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: bottom + 100 }]}>
         <View style={styles.section}>
           <View style={styles.labelRow}>
             <Text style={styles.label}>{report ? t('举报原因', 'Reason for Reporting') : t('问题和意见', 'Issue or suggestion')}</Text>
             {!report && <Text style={styles.required}>*</Text>}
             {!report && <Text style={[styles.count, { color: p.tertiary }]}>{formatNumber(content.length)}/{maxContentLength}</Text>}
           </View>
-          <TextInput accessibilityLabel={t('内容', 'Details')} value={content} onChangeText={setContent} multiline maxLength={report ? undefined : maxContentLength}
+          {report && reasons.map(([name, english]) => <Pressable key={name} accessibilityRole="radio" accessibilityLabel={t(name, english)}
+            accessibilityState={{ checked: category === name }} disabled={busy} onPress={() => setCategory(name)}
+            style={[styles.reason, { borderColor: p.border }]}>
+            <Text style={styles.reasonLabel}>{t(name, english)}</Text>
+            <Icon name={category === name ? 'checkmark-circle' : 'ellipse-outline'} color={category === name ? p.green : p.tertiary} size={21} />
+          </Pressable>)}
+          {(!report || customReason) && <TextInput autoFocus={!!report} accessibilityLabel={t('内容', 'Details')} value={content} onChangeText={setContent} multiline maxLength={report ? undefined : maxContentLength}
             placeholder={report ? t('请输入内容', 'Enter details') : t('请填写你的功能建议，感谢你的支持~（必填）', 'Share your suggestion or issue (required)')}
-            placeholderTextColor={p.tertiary} style={[styles.textarea, { color: p.foreground, backgroundColor: p.raised }]} />
+            placeholderTextColor={p.tertiary} style={[styles.textarea, { color: p.foreground, backgroundColor: p.raised }]} />}
         </View>
         {!report && <View style={styles.section}>
           <View style={styles.labelRow}><Text style={styles.label}>{t('图片', 'Images')}</Text><Text style={styles.required}>*</Text></View>
@@ -106,6 +127,8 @@ const styles = StyleSheet.create({
   section: { marginBottom: 24 },
   labelRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
   label: { fontSize: 14, lineHeight: 20, fontWeight: '500' },
+  reason: { minHeight: 50, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  reasonLabel: { flex: 1, fontSize: 16, paddingVertical: 12 },
   required: { color: '#ff4d4f', marginLeft: 4, fontSize: 14 },
   count: { marginLeft: 'auto', fontSize: 13, lineHeight: 18 },
   textarea: { minHeight: 120, borderRadius: 8, padding: 12, fontSize: 14, lineHeight: 22, textAlignVertical: 'top' },

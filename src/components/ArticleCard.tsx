@@ -5,10 +5,10 @@ import { Image } from 'expo-image'
 import { router } from 'expo-router'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AccessibilityInfo, Alert, Animated, Easing, Platform, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native'
-import { api, assertSuccess, message, type Article, timeAgo, webUrl } from '../lib/api'
+import { api, message, type Article, timeAgo, webUrl } from '../lib/api'
 import { isArticleSocialSource } from '../lib/article-media'
 import { rememberArticlePreview } from '../lib/article-preview'
-import { nextArticleReaction, type ArticleReaction, type ArticleVote } from '../lib/articleReactions'
+import { nextArticleReaction, sendArticleReaction, type ArticleReaction, type ArticleVote } from '../lib/articleReactions'
 import { usePalette, useSession } from '../lib/state'
 import { ArticleDetailLink } from './ArticleDetailLink'
 import type { PostFeed } from '../learning/post-reading'
@@ -116,9 +116,7 @@ export function ArticleCard({
     const next = { scope, value, source: { liked: article.liked, disliked: article.disliked, likeCnt: article.likeCnt }, pending: true }
     setSelection(next)
     try {
-      assertSuccess(await api(path, {
-        method: 'POST', body: { articleId: article.articleId, recommId }, signal: controller.signal,
-      }))
+      await sendArticleReaction(path, article.articleId, recommId, controller.signal)
       if (!controller.signal.aborted && currentScope.current === scope) {
         setSelection((selection) => selection === next ? { ...next, pending: false } : selection)
       }

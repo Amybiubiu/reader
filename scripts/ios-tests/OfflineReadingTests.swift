@@ -183,6 +183,33 @@ final class OfflineReadingTests: XCTestCase {
         XCTAssertTrue(today.waitForExistence(timeout: 10))
         XCTAssertTrue(firstArticle().waitForExistence(timeout: 10))
     }
+    func testEmptyResponseInvalidatesCachedArticle() throws {
+        guard usesFixture else { throw XCTSkip("Run with the local offline API fixture") }
+        try control("online=1&reset=1")
+        addTeardownBlock { try self.control("online=1&reset=1") }
+        reed.launch()
+        XCTAssertTrue(element("home-channel-today").waitForExistence(timeout: 15))
+        let first = firstArticle()
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        let id = try XCTUnwrap(Int(first.identifier.replacingOccurrences(of: "article-open-", with: "")))
+        let url = try XCTUnwrap(URL(string: "com.reeddaily.reednative:///post/\(id)"))
+        read(first)
+        closeArticle()
+        try control("deletedArticleId=\(id)")
+        reed.open(url)
+        let missing = reed.staticTexts.matching(NSPredicate(format: "label IN %@",
+            ["内容已删除或不存在", "This article was deleted or does not exist"])).firstMatch
+        XCTAssertTrue(missing.waitForExistence(timeout: 8))
+        XCTAssertFalse(element("article-body-content").exists)
+        XCTAssertFalse(element("article-reaction-actions").exists)
+        closeArticle()
+        try control("online=0")
+        reed.open(url)
+        let retry = reed.buttons.matching(NSPredicate(format: "label IN %@", ["重新加载", "Try again"])).firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertFalse(element("article-body-content").exists)
+    }
+
     func testNetworkLossKeepsPagingAndUploadsActionsAfterRelaunch() throws {
         guard usesFixture else { throw XCTSkip("Run with the local offline API fixture") }
         try control("online=1&reset=1")

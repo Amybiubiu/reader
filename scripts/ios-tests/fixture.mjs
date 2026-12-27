@@ -30,6 +30,7 @@ const user = { userId: 999001, username: 'Offline XCTest', userType: 'NORMAL' }
 const liked = new Set()
 const bookmarked = new Set()
 let online = true
+let deletedArticleId
 let writes = []
 let requests = []
 
@@ -44,7 +45,9 @@ createServer(async (request, response) => {
   const send = (value, status = 200) => response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value))
   if (url.pathname === '/control') {
     if (url.searchParams.has('online')) online = url.searchParams.get('online') === '1'
+    if (url.searchParams.has('deletedArticleId')) deletedArticleId = Number(url.searchParams.get('deletedArticleId'))
     if (url.searchParams.has('reset')) {
+      deletedArticleId = undefined
       writes = []
       requests = []
       liked.clear()
@@ -79,6 +82,7 @@ createServer(async (request, response) => {
   const detailMatch = path.match(/^\/(?:article|seo\/public\/posts)\/(\d+)$/)
   if (detailMatch) {
     const id = Number(detailMatch[1])
+    if (id === deletedArticleId) return response.writeHead(200).end()
     const detail = details.get(id)
     return detail ? send({ ...detail, article: { ...detail.article, liked: liked.has(id), disliked: false,
       bookmarked: bookmarked.has(id), likeCnt: (detail.article.likeCnt ?? 0) + Number(liked.has(id)) } }) : send({}, 404)

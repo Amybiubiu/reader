@@ -45,16 +45,19 @@ import { useReadingCheckpoint } from '../../learning/useReadingCheckpoint'
 import { ApiError, api, assertSuccess, message, origin, streamEvents, webUrl, type Comment } from '../../lib/api'
 import { looksLikeArticleHtml, prepareArticleBody } from '../../lib/article-body'
 import { extractEnglishSummary, isEnglishArticle } from '../../lib/article-summary'
-import { nextArticleReaction } from '../../lib/articleReactions'
+import { nextArticleReaction, sendArticleReaction } from '../../lib/articleReactions'
+import { setUserFollow } from '../../lib/follow'
 import { preloadableArticleUrl } from '../../lib/article-browser'
 import { isArticleSocialSource } from '../../lib/article-media'
 import { readArticlePreview } from '../../lib/article-preview'
+import { hideComment, useVisibleComments } from '../../lib/hidden-comments'
 import { useI18n } from '../../lib/i18n'
 import { readingFontStyle, readingMetrics, readingSizes, readingTextStyle, readingTitleStyle, useReadingPreferences,
   useReadingSerifFonts, type ReadingPreferences } from '../../lib/reading-preferences'
 import { formatReadingHtml, formatReadingSentences } from '../../lib/reading-sentences'
 import { useAllowTextScaling, usePalette, useSession } from '../../lib/state'
 import { immersiveAuthorHeight, useArticleBrowserSheet } from '../../lib/useArticleBrowserSheet'
+import { useViewPortion } from '../../lib/useViewPortion'
 import { useArticleCommentKeyboard } from '../../lib/useArticleCommentKeyboard'
 import { useNativeGlass } from '../../lib/useNativeGlass'
 import { useOptimisticDiscussion, type CommentTarget } from '../../lib/useOptimisticDiscussion'
@@ -66,6 +69,12 @@ type PostParams = {
   articleFade?: string
 }
 type ArticleNotice = string | { text: string; bookmarkViewerId?: number }
+type DetailMutation =
+  | ['/article/delete', { articleId: number }]
+  | ['/comment/delete', { commentId: number }]
+  | ['/report/appeal/article', { articleId: number; reason: string }]
+  | ['/report/appeal/comment', { commentId: number; reason: string }]
+  | ['/follow', { followUserId: number; recommId?: string }]
 type TranslationMode = 'auto' | 'original' | 'requested' | 'translated'
 type TranslationReply = { articleId: number; viewerId?: number; attempt: number; title?: string; content?: string }
 type SavedSummary = { articleId: number; viewerId?: number; text?: string }
@@ -262,7 +271,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const browserUrl = article && browserTarget?.articleId === id ? browserTarget?.url : undefined
   const headline = article ?? (pending ? preview : undefined)
   const author = resolved?.siteUser || resolved?.user
-  const theme = resolved?.theme
+  const theme = article ? resolved?.theme : undefined
   const source = headline?.source
   const sourceUrl = webUrl(article?.url)
   const articleId = article?.articleId
@@ -273,8 +282,9 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     bookmarkPending.current?.abort()
   }, [viewerId])
   useEffect(() => {
-    if (composer && editorViewer.current !== viewerId) closeCommentEditor()
-  }, [closeCommentEditor, composer, viewerId])
+    if (composer && (!articleId || editorViewer.current !== viewerId)) closeCommentEditor()
+    if (!articleId) setGallery(undefined)
+  }, [articleId, closeCommentEditor, composer, viewerId])
   const language = article?.contentLang?.trim().toLowerCase()
   const chinese = isChineseLanguage(language)
   const englishArticle = isEnglishArticle(language)
@@ -365,7 +375,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   const titleColor = customColors?.textColor || p.foreground
   const surface = customColors?.backgroundColor || p.background
   const discussion = useOptimisticDiscussion({ base: resolved?.comments, articleId, user, recommId })
-  const { comments } = discussion
+  const comments = useVisibleComments(discussion.comments, viewerId)
   const postedLocal = posted?.entryAnchor === entryAnchor && posted?.viewerId === viewerId ? posted?.localId : undefined
   const postedComment = postedLocal == null ? 0 : discussion.ids.get(postedLocal) ?? 0
   const awaitingFirstBodyLayout = !discussionLaidOut.current && (awaitingEdition || awaitingBodyMedia || (!!bodyKey && !laidOutBody))
@@ -398,6 +408,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   }, [resumeEdition])
   useEffect(() => {
     if (!store || !resolved || !preparedTranslation?.content || resolved.article.translatedContentZh) return
+    if (resolved.article.mod === 'pending' || resolved.article.mod === 'rejected') return
     try {
       store.savePost({ ...resolved, article: {
         ...resolved.article, translatedContentZh: preparedTranslation.content, translatedTitleZh: preparedTranslation.title,
@@ -467,6 +478,13 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     return () => clearTimeout(timer)
   }, [awaitingResume, bodyLaidOut, readingDataReady, readingLayout, resumeReleased])
   const resumeHeld = awaitingResume && !resumeReleased
+  const pageReady = usesReaderView ? !!readingLayout && !resumeHeld : !awaitingEdition && !awaitingBodyMedia && !summaryLoading
+  const viewPortion = useViewPortion({
+    itemId: sessionReady && !localOnly && !fromCache ? articleId : undefined,
+    recommId: recommId || article?.recommId, focused,
+    section: pageReady && !waitingSummary ? sectionFrame : undefined,
+    viewport: scrollHeight - headerInset - footerInset, offset: scrollOffset, title, content, html: body.html,
+  })
   const [placeholderMounted, setPlaceholderMounted] = useState(false)
   const contentReveal = useRef(new Animated.Value(1)).current
   useLayoutEffect(() => {
@@ -545,6 +563,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       setScrolledPastAuthor(offset >= authorBlockEnd.current)
     }
     scrollOffset.current = offset
+    viewPortion?.scroll(offset)
     if (expectedOffset.current !== undefined) {
       if (Math.abs(expectedOffset.current - offset) > 1) return
       expectedOffset.current = undefined
@@ -682,12 +701,12 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
   }, [articleId, englishUI, t, translationMode, translationPending, useTranslation, waitingForAutoTranslation, waitingSummary])
   const reloadDetail = detail.reload
   useEffect(() => navigation.addListener('focus', () => {
-    if (verifyBookmark.current || verifyEdit.current) {
+    if (verifyBookmark.current || verifyEdit.current || status === 401) {
       verifyBookmark.current = false
       verifyEdit.current = false
       void reloadDetail()
     }
-  }), [navigation, reloadDetail])
+  }), [navigation, reloadDetail, status])
 
   async function summarize() {
     if (summaryRequest.current) return
@@ -789,16 +808,40 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     return () => cancelAnimationFrame(frame)
   }, [positionPostedComment])
 
-  async function mutate(path: string, body: unknown, method = 'POST', afterSuccess?: (response: unknown) => void) {
-    if (localOnly || !requireUser() || busy) return
+  async function mutate(...[path, body]: DetailMutation) {
+    if (localOnly || !requireUser() || !viewerId || busy) return
+    const appeal = path === '/report/appeal/comment' || path === '/report/appeal/article'
+    const deleting = path === '/article/delete' || path === '/comment/delete'
+    const current = () => activeViewer.current === viewerId && currentArticleId.current === id
     setBusy(true)
     try {
-      const response = await api(path, { body, method })
+      if (path === '/follow') {
+        await setUserFollow(body.followUserId, true, body.recommId)
+        if (current()) await detail.reload()
+        return
+      }
+      const response = await api<boolean | { success?: boolean } | null>(path, { body, method: 'POST' })
+      if (!current()) return
       assertSuccess(response)
-      afterSuccess?.(response)
-      await detail.reload()
+      const success = typeof response === 'boolean' ? response : response?.success
+      if (success === false || (deleting && success !== true)) throw new Error(t('操作失败，请重试', 'Action failed. Try again.'))
+      if (appeal) {
+        setNotice(t('申诉已提交，预计一周内处理', 'Appeal submitted. Review usually takes up to one week.'))
+      } else if (path === '/article/delete') {
+        await detail.invalidate()
+        if (current() && navigation.isFocused()) back()
+      } else if (path === '/comment/delete') {
+        await hideComment(viewerId, body.commentId)
+        setNotice(t('删除成功', 'Comment deleted'))
+      }
     } catch (error) {
-      Alert.alert(message(error, locale))
+      if (!current()) return
+      if (appeal) {
+        setNotice(error instanceof ApiError && error.status === 409 && error.code === 10002
+          ? t('已有待处理申诉，请勿重复提交', 'An appeal is already pending.')
+          : t('申诉失败，请稍后重试', 'Appeal failed. Try again later.'))
+      } else if (deleting) setNotice(t('删除失败', 'Could not delete. Try again.'))
+      else Alert.alert(message(error, locale))
     } finally {
       setBusy(false)
     }
@@ -821,7 +864,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       : current)
     void (async () => {
       try {
-        assertSuccess(await api(path, { method: 'POST', body: { articleId, recommId }, signal: reaction.signal }))
+        await sendArticleReaction(path, articleId, recommId, reaction.signal)
         if (!reaction.signal.aborted && currentArticleId.current === id && activeViewer.current === viewerId) await detail.reload()
       } catch (error) {
         if (reaction.signal.aborted || currentArticleId.current !== id || activeViewer.current !== viewerId) return
@@ -1003,7 +1046,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     const { articleId } = available
     Alert.alert(t('确认删除', 'Delete article?'), t('删除后内容将无法恢复，是否确认删除？', 'You can’t undo this action.'), [
       { text: t('取消', 'Cancel'), style: 'cancel' },
-      { text: t('确认删除', 'Delete'), style: 'destructive', onPress: () => void mutate('/article/delete', { articleId }, 'POST', back) },
+      { text: t('确认删除', 'Delete'), style: 'destructive', onPress: () => void mutate('/article/delete', { articleId }) },
     ])
   }
 
@@ -1127,8 +1170,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
     ...(!localOnly && !ownPost ? [{ label: t('举报', 'Report'), symbol: 'flag', icon: require('../../../assets/reed/icons/detail-report.png'),
       run: () => { if (requireUser()) router.push({ pathname: '/report', params: { articleId: id } }) } }] : []),
     ...(rejected && resolved && (ownPost || user?.isAdmin) ? [{ label: t('申诉', 'Appeal'), symbol: 'exclamationmark.bubble',
-      run: () => void mutate('/report/appeal/article', { articleId: available.articleId, reason: '申诉' },
-        'POST', () => setNotice(t('申诉已提交，预计一周内处理', 'Appeal submitted. Review usually takes up to one week.'))) }] : []),
+      run: () => void mutate('/report/appeal/article', { articleId: available.articleId, reason: '申诉' }) }] : []),
   ] : []
   const menuIcon = <MenuGlyph />
   const immersiveAuthorControl = <Pressable accessibilityRole="button" disabled={!authorId}
@@ -1305,6 +1347,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       }]} />
     </Link.AppleZoomTarget>}
     {mountedBrowserUrl && <OriginalArticleBrowser key={`${id}:${mountedBrowserUrl}`} url={mountedBrowserUrl}
+      onViewPortion={viewPortion?.external}
       sheetTop={browserSheet.y} sheetTranslation={browserSheet.position} collapsedTop={browserSheet.collapsedTop}
       minimizedTop={browserSheet.minimizedTop} visible={!!browserUrl && browserVisible}
       interactive={focused && browserSheet.interactive} pageDragging={focused && browserSheet.pageDragging}
@@ -1346,15 +1389,17 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
       }}>
       <View ref={scrollContent} collapsable={false} style={styles.scrollContent}>
       <Animated.View style={{ opacity: contentReveal }}>
-      {authorBlock}
+      {(article || pending) && authorBlock}
       {!article ? (pending ? <View style={[styles.article, articleInsets]}>
         {openingExcerpt ? <>{titleContent}{openingExcerpt}</> : <ArticleDetailSkeleton title={titleContent} />}
       </View>
         : <ArticleDetailError label={rejected ? t('当前内容未通过安全审核，\n暂时无法查看', 'This article was hidden for violating the rules')
+          : status === 401 ? t('请登录后查看此内容', 'Sign in to view this article')
           : inaccessible ? t('当前内容暂时无法查看', 'This article is unavailable')
             : missing || !detail.error ? t('内容已删除或不存在', 'This article was deleted or does not exist')
               : t('文章加载失败，请稍后重试', 'Could not load the article. Try again later.')}
-          retry={!rejected && !missing && !inaccessible && detail.error ? detail.reload : undefined} />)
+          action={status === 401 ? { label: t('去登录', 'Sign in'), onPress: () => router.push('/login') }
+            : !rejected && !missing && !inaccessible && detail.error ? { label: t('重新加载', 'Try again'), onPress: detail.reload } : undefined} />)
         : <>
           <View style={[styles.article, articleInsets]} onLayout={({ nativeEvent: { layout: { y, height } } }) => {
             readingSection.current = { y, height }
@@ -1515,7 +1560,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         </Pressable>)}
       </View>
     </View>}
-    {webSelection && focused && !browserVisible && !composer && !gallery && !showingSummary &&
+    {article && webSelection && focused && !browserVisible && !composer && !gallery && !showingSummary &&
       <View pointerEvents="box-none" style={[styles.vocabularySelection, { bottom: footerHeight + 12 }]}>
         <Pressable testID="article-vocabulary-selection" accessibilityRole="button"
           onPress={() => {
@@ -1537,7 +1582,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
         </Pressable>}
       </View>
     </View>}
-    {gallery && <ArticlePhotoViewer selection={gallery} onClose={() => setGallery(undefined)} />}
+    {article && gallery && <ArticlePhotoViewer selection={gallery} onClose={() => setGallery(undefined)} />}
     </Animated.View>
     {browserVisible && <Animated.View pointerEvents={immersive ? 'auto' : 'none'} accessibilityElementsHidden={!immersive}
       importantForAccessibility={immersive ? 'auto' : 'no-hide-descendants'}

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { ApiError, api, type Article, type Detail } from '../lib/api'
+import { recordReviewAction } from '../lib/store-review'
 import { cardFromArticle, withReadingTimeout } from './offline-library'
 import type { OfflineArticleAction, ReadingStore } from './reading-types'
 import { isOfflineReadingSupported, openReadingStore } from './store'
@@ -72,6 +73,8 @@ export async function queueArticleAction(viewer: number, article: Article, inten
   const action = { ...intent, recommId, pending: true, updatedAt: Date.now(), article: cardFromArticle(article) }
   db.saveArticleAction(viewer, action)
   replace(action, key(article.articleId, intent.kind))
+  // Count the user's tap once, never background retries of the offline queue.
+  if (intent.kind === 'vote' && intent.value === 'like') recordReviewAction('like', article.articleId)
   schedule()
 }
 

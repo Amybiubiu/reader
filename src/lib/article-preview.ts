@@ -10,6 +10,10 @@ type ArticlePreview = Pick<Article, 'source' | 'userId' | 'username' | 'userName
 const previews = new Map<string, { article: ArticlePreview; expiresAt: number }>()
 const keyFor = (articleId: number, viewerId?: number | null) => `${viewerId ?? 'guest'}:${articleId}`
 
+export function forgetArticlePreview(articleId: number, viewerId?: number) {
+  previews.delete(keyFor(articleId, viewerId))
+}
+
 export function rememberArticlePreview(article: Article, viewerId: number | null | undefined,
   { title, excerpt }: Pick<ArticlePreview, 'title' | 'excerpt'>) {
   const key = keyFor(article.articleId, viewerId)

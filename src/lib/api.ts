@@ -26,6 +26,7 @@ export interface User {
 }
 export interface Article {
   articleId: number
+  recommId?: string
   title?: string
   content?: string
   htmlContent?: string
@@ -95,7 +96,7 @@ export interface FeedResponse {
   filteringPending?: boolean
 }
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public code?: number) {
     super(message)
   }
 }
@@ -149,7 +150,7 @@ async function request<T>(path: string, { method = 'GET', params, body, signal, 
     catch { if (response.ok) throw new ApiError(response.status, '服务器返回了无法读取的数据') }
   }
   const envelope = data as { code?: number; msg?: string } | null
-  if (!response.ok) throw new ApiError(response.status, envelope?.msg || `请求失败（${response.status}）`)
+  if (!response.ok) throw new ApiError(response.status, envelope?.msg || `请求失败（${response.status}）`, envelope?.code)
   return { data: data as T, headers: response.headers }
 }
 

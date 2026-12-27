@@ -2,6 +2,7 @@ import { updateConfirmedActions } from './article-actions'
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import { Platform } from 'react-native'
 import { ApiError, api, type Detail } from '../lib/api'
+import { forgetArticlePreview } from '../lib/article-preview'
 import { cacheOfflineImages } from './offline-media'
 import { detailImages, isReadingDenial, offlineArticle, withReadingTimeout } from './offline-library'
 import type { ReadingStore } from './reading-types'
@@ -11,6 +12,7 @@ type PostScope = { id: number; viewerId?: number; recommId?: string }
 type DetailState = { scope: PostScope; value?: Detail; error: unknown; loading: boolean; fromCache: boolean }
 
 const activeCacheWrites = new Map<string, symbol>()
+const cacheKey = (scope: PostScope) => `${scope.viewerId ?? 'guest'}:${scope.id}`
 
 const remoteArticleId = (id: number) => Number.isSafeInteger(id) && id > 0
 function cachedStore() {
@@ -18,17 +20,21 @@ function cachedStore() {
 }
 
 async function requestPost(scope: PostScope, signal?: AbortSignal) {
-  const result = await withReadingTimeout(signal, (signal) => api<Detail>('/article/' + scope.id, {
+  const result = await withReadingTimeout(signal, (signal) => api<Detail | null>('/article/' + scope.id, {
     params: { platform: Platform.OS === 'ios' ? 'ios' : 'web', recommId: scope.recommId },
     signal,
   }))
-  if (Number(result?.article?.articleId) !== scope.id) throw new ApiError(502, 'Invalid article response')
+  // This endpoint also returns HTTP 200 with an empty body for a deleted post.
+  // Only an explicit absence should suppress a previously cached copy.
+  if (result == null || result.article === null) throw new ApiError(404, 'Article not found')
+  if (Number(result.article?.articleId) !== scope.id) throw new ApiError(502, 'Invalid article response')
   return result
 }
 
 function storePost(store: ReadingStore | undefined, detail: Detail, viewerId?: number) {
   try {
     if (detail.article.mod === 'pending' || detail.article.mod === 'rejected') {
+      forgetArticlePreview(detail.article.articleId, viewerId)
       store?.removePost(detail.article.articleId, viewerId)
     } else {
       store?.savePost(detail, viewerId)
@@ -40,6 +46,7 @@ function storePost(store: ReadingStore | undefined, detail: Detail, viewerId?: n
 }
 
 function forgetPost(store: ReadingStore | undefined, scope: PostScope) {
+  forgetArticlePreview(scope.id, scope.viewerId)
   try {
     store?.removePost(scope.id, scope.viewerId)
   } catch {
@@ -48,10 +55,8 @@ function forgetPost(store: ReadingStore | undefined, scope: PostScope) {
 }
 
 async function requestAndCachePost(scope: PostScope, store: ReadingStore | undefined, signal?: AbortSignal) {
-  if (!store) return requestPost(scope, signal)
-
   // An older feed prefetch can finish after the active reader revalidates the same post.
-  const key = `${scope.viewerId ?? 'guest'}:${scope.id}`
+  const key = cacheKey(scope)
   const write = Symbol()
   activeCacheWrites.set(key, write)
   const canWrite = () => !signal?.aborted && activeCacheWrites.get(key) === write
@@ -60,7 +65,7 @@ async function requestAndCachePost(scope: PostScope, store: ReadingStore | undef
     const detail = await requestPost(scope, signal)
     if (canWrite()) {
       storePost(store, detail, scope.viewerId)
-      void updateConfirmedActions(scope.viewerId, detail.article, requestedAt).catch(() => {})
+      if (store) void updateConfirmedActions(scope.viewerId, detail.article, requestedAt).catch(() => {})
     }
     return detail
   } catch (error) {
@@ -131,6 +136,12 @@ export function usePostDetail(id: number, viewerId: number | undefined, viewerRe
   }, [read])
 
   const reload = useCallback(() => read(false), [read])
+  const invalidate = useCallback(async () => {
+    active.current?.abort()
+    activeCacheWrites.delete(cacheKey(scope))
+    forgetPost(await cachedStore(), scope)
+    setState({ scope, loading: false, fromCache: false, error: new ApiError(404, 'Article not found') })
+  }, [scope])
   const setValue = useCallback((next: SetStateAction<Detail | undefined>) => {
     setState((previous) => previous?.scope === scope ? {
       ...previous,
@@ -141,6 +152,6 @@ export function usePostDetail(id: number, viewerId: number | undefined, viewerRe
   const visible = state?.scope === scope ? state : undefined
   return {
     value: visible?.value, error: visible?.error ?? null, loading: visible?.loading ?? (remoteArticleId(id) || localOnly),
-    fromCache: visible?.fromCache ?? false, localOnly, reload, setValue,
+    fromCache: visible?.fromCache ?? false, localOnly, reload, invalidate, setValue,
   }
 }
