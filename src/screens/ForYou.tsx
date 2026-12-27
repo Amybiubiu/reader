@@ -131,10 +131,10 @@ export function ForYou({ visible, scrollToTop }: { visible: boolean; scrollToTop
 
   const promptRows = Array.isArray(presets.value) ? presets.value : presets.value?.prompts || []
   const loading = !ready || (!topics.value && topics.loading) || (!presets.value && presets.loading)
-  const placeholder = p.dark ? p.tertiary : '#0006'
-  const primary = p.dark ? p.foreground : '#1c1c1e'
-  const muted = p.dark ? p.secondary : 'rgba(60,60,67,0.62)'
-  const searchBorder = { borderColor: p.dark ? '#ffffff47' : '#00000042' }
+  const placeholder = p.tertiary
+  const primary = p.foreground
+  const muted = p.secondary
+  const searchBorder = { borderColor: p.border }
   return <View style={{ flex: 1 }}>
     <ScrollView ref={list} nestedScrollEnabled directionalLockEnabled keyboardShouldPersistTaps="handled" refreshControl={user
       ? <RefreshControl refreshing={topics.loading && !!topics.value} onRefresh={refreshTopics} />
@@ -184,8 +184,8 @@ export function ForYou({ visible, scrollToTop }: { visible: boolean; scrollToTop
                 return <Pressable accessibilityRole="button" key={item.topicId || String(index)} onPress={() => {
                   setQuery(input)
                   void run(refinement ? { topicId: item.topicId || input, refinement } : undefined, input)
-                }} style={({ pressed }) => [styles.chip, { backgroundColor: p.dark ? p.raised : '#1c1c1e0a' }, pressed && styles.pressed]}>
-                  <Text style={[styles.chipLabel, { color: p.dark ? p.foreground : '#1c1c1ed1' }]}>{input}</Text>
+                }} style={({ pressed }) => [styles.chip, { backgroundColor: p.raised }, pressed && styles.pressed]}>
+                  <Text style={[styles.chipLabel, { color: p.foreground }]}>{input}</Text>
                 </Pressable>
               })}
             </View>
@@ -202,11 +202,11 @@ export function ForYou({ visible, scrollToTop }: { visible: boolean; scrollToTop
               </Pressable>
               {topic.articles?.length ? <View style={[styles.topicList, { borderColor: p.border }]}>
                 {topic.articles.slice(0, 2).map((article) => <ArticleCard key={article.articleId} article={article} topic />)}
-              </View> : <View style={[styles.empty, { backgroundColor: p.dark ? p.raised : '#1c1c1e09' }]}>
+              </View> : <View style={[styles.empty, { backgroundColor: p.raised }]}>
                 <Text style={[styles.emptyText, { color: muted }]}>{t('内容准备中，完成后将在这里展示', 'Articles will appear here when they’re ready.')}</Text>
               </View>}
             </View>) : topics.error ? <FeedMessage title={t('加载失败', 'Couldn’t load content')} description={t('网络故障，请检查网络后重试', 'Check your connection and try again.')} label={t('重新加载', 'Reload')} onPress={refreshTopics} />
-              : <View style={[styles.empty, styles.firstTopic, { backgroundColor: p.dark ? p.raised : '#1c1c1e09' }]}>
+              : <View style={[styles.empty, styles.firstTopic, { backgroundColor: p.raised }]}>
                 <Text style={[styles.emptyText, { color: muted }]}>{t('暂无订阅，添加订阅后将在这里展示相关更新', 'No subscriptions yet. Add one to see updates here.')}</Text>
               </View>}
           </View>

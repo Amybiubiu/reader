@@ -285,7 +285,7 @@ export function ArticleCard({
           {large && <Image source={coverSource} contentFit="cover" recyclingKey={cover} cachePolicy="memory-disk" transition={300}
             onLoad={({ source }) => {
               if (source.width > 0 && source.height > 0) setCoverDimensions({ url: cover, aspectRatio: source.width / source.height })
-            }} style={[styles.large, { aspectRatio: coverAspectRatio, backgroundColor: p.dark ? p.raised : '#fafafa' }]} />}
+            }} style={[styles.large, { aspectRatio: coverAspectRatio, backgroundColor: p.raised }]} />}
           {!!excerpt && <Text dynamicTypeRamp="body" lineBreakStrategyIOS="standard" numberOfLines={title ? (width >= 720 ? 3 : 2) : 4}
             style={{ fontSize: excerptSize, lineHeight: excerptSize * ((title ? 1.5 : 1.55) + (p.dark ? 0.06 : 0)),
               marginTop: title && !large ? 6 : 0,
@@ -293,7 +293,7 @@ export function ArticleCard({
           {photos.length > 0 && <ArticleImageGrid images={photos} firstImage={article.firstContentImage} variant="feed" />}
         </View>
         {!!cover && !large && <Image source={coverSource} contentFit="cover" recyclingKey={cover} cachePolicy="memory-disk" transition={300}
-          style={[styles.cover, { backgroundColor: p.dark ? p.raised : '#fafafa' }]} />}
+          style={[styles.cover, { backgroundColor: p.raised }]} />}
       </View>
     </Pressable>
   </ArticleDetailLink>

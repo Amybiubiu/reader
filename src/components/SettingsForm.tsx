@@ -5,7 +5,6 @@ import { type Palette, usePalette } from '../lib/state'
 import { NativeMenuButton } from './NativeMenuButton'
 import { Icon, type IconName, Text } from './ui'
 
-const iosGroupedSurface = Platform.OS === 'ios' ? PlatformColor('secondarySystemGroupedBackground') : undefined
 const iosSeparator = Platform.OS === 'ios' ? PlatformColor('separator') : undefined
 const modernGroups = Platform.OS === 'ios' && Number.parseInt(String(Platform.Version), 10) >= 26
 
@@ -32,7 +31,7 @@ export function SettingsSection({ title, children }: { title?: string; children:
   const separator = p.grouped ? p.border : iosSeparator ?? p.border
   return <View style={styles.section}>
     {title && <Text accessibilityRole="header" dynamicTypeRamp="footnote" style={[styles.heading, { color: p.secondary }]}>{title}</Text>}
-    <View style={[styles.group, { backgroundColor: p.grouped ? p.background : iosGroupedSurface ?? (p.dark ? p.raised : p.background) }]}>
+    <View style={[styles.group, { backgroundColor: p.grouped ? p.background : p.dark ? p.raised : p.background }]}>
       {rows.map((row, i) => <Fragment key={i}>
         {i > 0 && <View style={[styles.separator, { backgroundColor: separator }]} />}
         {row}

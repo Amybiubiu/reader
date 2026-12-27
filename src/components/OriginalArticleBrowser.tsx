@@ -280,11 +280,11 @@ export function OriginalArticleBrowser({
 
   const translatingLabel = t('正在翻译…', 'Translating…')
   const urlLabel = translating ? `${title}, ${translatingLabel}` : title
-  const urlPill = (pressed: boolean) => <Animated.View style={[chromeSurfaceStyle(p.dark), styles.urlPill,
+  const urlPill = (pressed: boolean) => <Animated.View style={[chromeSurfaceStyle(p), styles.urlPill,
     chromeAnimation && { transform: [{ scale: chromeAnimation.urlScale }] }]}>
     <ChromeMaterial dark={p.dark} />
     {translating && <TranslationSpinner />}
-    <Text numberOfLines={1} ellipsizeMode={translating ? 'tail' : 'middle'} style={[styles.host, p.dark && { color: p.foreground }, pressed && styles.pressed]}>
+    <Text numberOfLines={1} ellipsizeMode={translating ? 'tail' : 'middle'} style={[styles.host, { color: p.foreground }, pressed && styles.pressed]}>
       {translating ? translatingLabel : title}
     </Text>
     <View style={[styles.moreGlyph, pressed && styles.pressed]}>
@@ -486,7 +486,7 @@ function ChromeButton({ glyph, label, onPress, scale }: {
 }) {
   const p = usePalette()
   return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={styles.circleTarget}>
-    {({ pressed }) => <Animated.View style={[chromeSurfaceStyle(p.dark), styles.circle, scale && { transform: [{ scale }] }]}>
+    {({ pressed }) => <Animated.View style={[chromeSurfaceStyle(p), styles.circle, scale && { transform: [{ scale }] }]}>
       <ChromeMaterial dark={p.dark} />
       <View style={pressed && styles.pressed}>
         <ReedGlyph name={glyph} size={21} color={p.foreground} />
@@ -495,8 +495,8 @@ function ChromeButton({ glyph, label, onPress, scale }: {
   </Pressable>
 }
 
-function chromeSurfaceStyle(dark: boolean) {
-  return NativeChromeMaterial ? undefined : dark ? styles.darkSurface : styles.surface
+function chromeSurfaceStyle(p: ReturnType<typeof usePalette>) {
+  return NativeChromeMaterial ? undefined : [styles.surface, { backgroundColor: p.raised, borderColor: p.border }]
 }
 
 function ChromeMaterial({ dark }: { dark: boolean }) {

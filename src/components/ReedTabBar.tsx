@@ -33,6 +33,7 @@ const SwiftUITabBar = materialModule?.supportsSwiftUITabs
     publishTitle: string
     dark: boolean
     ink: ColorValue
+    surfaceColor: ColorValue
     onTabSelected: (event: NativeSyntheticEvent<{ route: string }>) => void
     onPublish: () => void
   }>('ReedProfileMaterial', 'ReedSwiftUITabBarView') : null
@@ -105,6 +106,7 @@ export function ReedTabBar({ state, descriptors, navigation }: BottomTabBarProps
         publishTitle={publishTitle}
         dark={p.dark}
         ink={p.foreground}
+        surfaceColor={p.background}
         onTabSelected={({ nativeEvent }) => selectTab(nativeEvent.route)}
         onPublish={publish}
       />

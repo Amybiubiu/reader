@@ -70,7 +70,9 @@ export default function ReaderAppearance() {
     </View>
     <AppearanceSelector testID="article-appearance-background" title={t('应用背景', 'App Background')} value={preferences.appearance}
       options={[
-        { value: 'system', label: t('跟随系统', 'System') },
+        { value: 'system', label: t('跟随系统', 'System'), swatch: appearancePalette('system', p).background },
+        { value: 'light', label: t('亮色', 'Light'), swatch: appearancePalette('light', p).background },
+        { value: 'dark', label: t('暗色', 'Dark'), swatch: appearancePalette('dark', p).background },
         { value: 'paper', label: t('淡黄色', 'Pale Yellow'), swatch: appearancePalette('paper', p).background },
       ]} onSelect={(value) => setPreference('appearance', value)} />
     <AppearanceSelector testID="article-appearance-font" title={t('字体', 'Typeface')} value={selectedFont}

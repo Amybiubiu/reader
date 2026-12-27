@@ -34,6 +34,10 @@ public final class ReedProfileMaterialModule: Module {
       Prop("featherHeight") { (view: ReedProfileMaterialView, value: Double?) in
         view.setHomeFeatherHeight(value)
       }
+      Prop("surfaceColor") { (view: ReedProfileMaterialView, color: UIColor) in
+        view.surfaceColor = color
+        view.setVariant(view.currentVariant)
+      }
     }
     View(ReedProfileGradientView.self) {
       Prop("stops") { (view: ReedProfileGradientView, stops: [ReedProfileGradientStop]) in
@@ -81,6 +85,7 @@ public final class ReedProfileMaterialModule: Module {
       Prop("publishTitle") { (view: ReedSwiftUITabBarView, title: String) in view.publishTitle = title }
       Prop("dark") { (view: ReedSwiftUITabBarView, dark: Bool) in view.dark = dark }
       Prop("ink") { (view: ReedSwiftUITabBarView, ink: UIColor) in view.ink = ink }
+      Prop("surfaceColor") { (view: ReedSwiftUITabBarView, color: UIColor) in view.surfaceColor = color }
     }
   }
 }
@@ -313,6 +318,7 @@ private final class ReedTabBarState: ObservableObject {
   @Published var selectedRoute = "index"
   @Published var publishTitle = ""
   @Published var ink = UIColor.label
+  @Published var surface = UIColor.systemBackground
 }
 
 final class ReedSwiftUITabBarView: ExpoView {
@@ -326,6 +332,7 @@ final class ReedSwiftUITabBarView: ExpoView {
   var publishTitle = "" { didSet { state.publishTitle = publishTitle } }
   var dark = false { didSet { host?.overrideUserInterfaceStyle = dark ? .dark : .light } }
   var ink = UIColor.label { didSet { state.ink = ink } }
+  var surfaceColor = UIColor.systemBackground { didSet { state.surface = surfaceColor } }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
@@ -417,6 +424,7 @@ private struct ReedCompactTabBar: View {
       }
       .padding(4)
       .frame(maxWidth: 272)
+      .background(Color(uiColor: state.surface).opacity(0.34), in: Capsule())
       .background(alignment: .topLeading) {
         // One bubble for the whole bar, positioned by the active index. Keeping it a
         // single view lets it slide continuously instead of fading out and in.
@@ -440,6 +448,7 @@ private struct ReedCompactTabBar: View {
           .contentShape(Circle())
       }
       .buttonStyle(.plain)
+      .background(Color(uiColor: state.surface).opacity(0.34), in: Circle())
       .glassEffect(.regular.interactive(), in: Circle())
       .overlay { dockRim(Circle()) }
       .accessibilityLabel(state.publishTitle)
@@ -496,6 +505,8 @@ final class ReedProfileMaterialView: ExpoView {
   private let homeMask = UIImageView()
   private var homeFeatherHeight: CGFloat = 22
   private var homeMaskSize: CGSize = .zero
+  var currentVariant: String? { variant }
+  var surfaceColor: UIColor = .systemBackground
 
   private var usesToolbarMask: Bool {
     variant == "toolbarLight" || variant == "toolbarDark"
@@ -544,9 +555,9 @@ final class ReedProfileMaterialView: ExpoView {
       material.layer.cornerRadius = 0
       material.clipsToBounds = false
       // Match the feed surface at the opaque edge while keeping the wash inside the feather.
-      let feedSurface = dark ? UIColor(red: 21 / 255, green: 23 / 255, blue: 21 / 255, alpha: 1) : .white
+      let feedSurface = surfaceColor
       if toolbar || usesDockMask {
-        material.contentView.backgroundColor = feedSurface.withAlphaComponent(toolbar ? 0.48 : 0.42)
+        material.contentView.backgroundColor = feedSurface.withAlphaComponent(usesDockMask ? 0.92 : 0.48)
       } else {
         material.contentView.backgroundColor = dark ? UIColor.black.withAlphaComponent(0.10)
           : UIColor.white.withAlphaComponent(0.13)

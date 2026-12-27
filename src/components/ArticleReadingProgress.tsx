@@ -19,12 +19,12 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ dai
   style: StyleProp<ViewStyle>
 }) {
   const { t, formatNumber } = useI18n()
-  const { dark } = usePalette()
+  const p = usePalette()
   const { width } = useWindowDimensions()
   const { left, right } = useSafeAreaInsets()
-  const ink = dark ? '#fff' : '#111'
-  const secondary = dark ? '#b8b8b8' : '#595959'
-  const ringTrack = dark ? '#fff4' : '#0003'
+  const ink = p.foreground
+  const secondary = p.secondary
+  const ringTrack = p.dark ? '#fff4' : p.foreground + '30'
   const reduceMotion = useReduceMotion()
   const control = useRef<View>(null)
   const [anchor, setAnchor] = useState<{ x: number; y: number; width: number; height: number }>()
@@ -98,7 +98,7 @@ export const ArticleReadingProgress = memo(function ArticleReadingProgress({ dai
       <View testID="article-reading-goal-menu" accessibilityViewIsModal style={[styles.card, {
         top: anchor.y + anchor.height + 6,
         right: right + cardMargin,
-        width: cardWidth, backgroundColor: dark ? '#222' : '#fff', borderColor: dark ? '#ffffff26' : '#0002',
+        width: cardWidth, backgroundColor: p.raised, borderColor: p.border,
       }]}>
         <View style={styles.heading}>
           <Text accessibilityRole="header" style={[styles.title, { color: ink }]}>{t('今日阅读', 'Today’s Reading')}</Text>

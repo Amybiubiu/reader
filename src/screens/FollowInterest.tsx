@@ -79,8 +79,8 @@ export function FollowInterest({ onFinish }: { onFinish: () => Promise<void> }) 
 
   return <View style={{ flex: 1, paddingTop: 28 }}>
     <View style={{ alignItems: 'center', marginBottom: 36, gap: 9 }}>
-      <Text accessibilityRole="header" style={[styles.title, !p.dark && { color: '#0f1419' }]}>{t('你对什么感兴趣？', 'What are you interested in?')}</Text>
-      <Text style={{ fontSize: 15, color: p.dark ? p.secondary : '#536471' }}>{t('至少选择 2 个', 'Choose at least 2')}</Text>
+      <Text accessibilityRole="header" style={styles.title}>{t('你对什么感兴趣？', 'What are you interested in?')}</Text>
+      <Text style={{ fontSize: 15, color: p.secondary }}>{t('至少选择 2 个', 'Choose at least 2')}</Text>
     </View>
     <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 20, gap: 16 }}>
       {Array.from({ length: interests.length / 2 }, (_, index) => <View style={{ flexDirection: 'row', gap: 24 }} key={index}>
@@ -89,7 +89,7 @@ export function FollowInterest({ onFinish }: { onFinish: () => Promise<void> }) 
           const label = interestName(name, locale)
           return <Pressable key={name} accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked }}
             onPress={() => setSelected((previous) => checked ? previous.filter((item) => item !== name) : [...previous, name])}
-            style={[styles.option, { borderColor: checked ? (p.dark ? p.green : '#222') : p.border }]}>
+            style={[styles.option, { borderColor: checked ? p.green : p.border }]}>
             <Text style={{ fontSize: 18 }}>{emoji}</Text>
             <Text style={{ fontSize: 14, flex: 1 }}>{label}</Text>
             {checked && <Icon name="checkmark" size={20} color={p.green} />}
@@ -102,8 +102,8 @@ export function FollowInterest({ onFinish }: { onFinish: () => Promise<void> }) 
         const params = new URLSearchParams({ limit: '100' })
         for (const name of selected) params.append('interests', name)
         setQuery(params.toString())
-      }} style={[styles.continue, { backgroundColor: p.dark ? (canContinue ? p.green : p.raised) : (canContinue ? '#5a855a' : '#b8b8b8') }]}>
-        <Text style={[styles.continueText, { color: p.dark ? (canContinue ? p.background : p.tertiary) : '#fff' }]}>{t('继续', 'Continue')}</Text>
+      }} style={[styles.continue, { backgroundColor: canContinue ? p.green : p.border }]}>
+        <Text style={[styles.continueText, { color: canContinue ? p.background : p.secondary }]}>{t('继续', 'Continue')}</Text>
       </Pressable>
     </View>
   </View>
@@ -124,7 +124,7 @@ function Recommendations({ query, busy, onBack, onFinish }: {
       <Pressable accessibilityRole="button" accessibilityState={{ busy, disabled: busy }} hitSlop={10}
         style={({ pressed }) => [styles.recommendDone, (pressed || busy) && styles.pressed]}
         disabled={busy} onPress={onFinish}>
-        <Text style={[styles.doneLabel, { color: p.dark ? p.secondary : '#4a4a4a' }]}>{t('完成', 'Done')}</Text>
+        <Text style={[styles.doneLabel, { color: p.secondary }]}>{t('完成', 'Done')}</Text>
       </Pressable>
     </View>
     <FlatList data={candidates} keyExtractor={(item) => String(item.userId)}

@@ -10,7 +10,7 @@ import { useReportTabReady } from '../../components/DeferredTabPreload'
 import { Feed } from '../../components/Feed'
 import { GlassControlSurface, hasSoftScrollEdgeStyle, SystemHomeChannelLabel, SystemHomeScrollEdge } from '../../components/GlassControl'
 import { ReedGlyph } from '../../components/ReedGlyph'
-import { Avatar, Page, Text } from '../../components/ui'
+import { Avatar, Icon, Page, Text } from '../../components/ui'
 import { useI18n } from '../../lib/i18n'
 import { usePagedTabs } from '../../lib/usePagedTabs'
 import { useAllowTextScaling, usePalette, useSession } from '../../lib/state'
@@ -140,6 +140,7 @@ function HomeToolbar({ glass }: { glass: boolean }) {
   const p = usePalette()
   const { user } = useSession()
   const searchLabel = t('搜索', 'Search')
+  const profileLabel = user ? t('我的主页', 'My profile') : t('登录', 'Sign In')
 
   function renderSurface(shape: ViewStyle, pressed: boolean) {
     return <View pointerEvents="none" style={[styles.toolbarSurface, shape, !glass && {
@@ -150,9 +151,16 @@ function HomeToolbar({ glass }: { glass: boolean }) {
   }
 
   return <View pointerEvents="box-none" style={styles.toolbar}>
-    <Pressable accessibilityRole="button" accessibilityLabel={t('我的主页', 'My profile')} testID="home-profile"
-      onPress={() => router.push('/my')} style={({ pressed }) => [styles.avatar, pressed && styles.toolbarPressed]}>
-      <Avatar uri={user?.avatar} name={user?.username} userId={user?.userId} size={28} />
+    <Pressable accessibilityRole="button" accessibilityLabel={profileLabel} testID="home-profile"
+      onPress={() => router.push(user ? '/my' : '/login')}
+      style={styles.avatar}>
+      {({ pressed }) => user ? <Avatar uri={user.avatar} name={user.username} userId={user.userId} size={28} />
+        : <>
+          {renderSurface(styles.roundSurface, pressed)}
+          <View style={[styles.anonymousGlyph, pressed && styles.toolbarPressed]}>
+            <Icon name="person-outline" size={22} color={p.secondary} />
+          </View>
+        </>}
     </Pressable>
     <Pressable testID="home-search" accessibilityRole="button" accessibilityLabel={searchLabel}
       onPress={() => router.push('/search')} style={styles.searchField}>
@@ -184,6 +192,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: toolbarInset - toolbarSurfaceInset },
   avatar: { width: toolbarButtonWidth, height: toolbarHeight, alignItems: 'center', justifyContent: 'center',
     marginRight: toolbarGap - toolbarSurfaceInset },
+  anonymousGlyph: { width: toolbarControlHeight, height: toolbarControlHeight, alignItems: 'center', justifyContent: 'center' },
   searchField: { height: toolbarHeight, flex: 1, minWidth: 0, justifyContent: 'center',
     marginRight: toolbarGap - toolbarSurfaceInset },
   searchContents: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12 },

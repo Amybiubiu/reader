@@ -9,7 +9,7 @@ import {
   View, type TextProps, type TextStyle,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { message, webUrl } from '../lib/api'
+import { message, origin, webUrl } from '../lib/api'
 import { useI18n, type AppLocale } from '../lib/i18n'
 import { useAllowTextScaling, usePalette } from '../lib/state'
 import { useNativeGlass } from '../lib/useNativeGlass'
@@ -155,7 +155,14 @@ export function back() {
 
 export function openUrl(value?: string, locale?: AppLocale) {
   const url = webUrl(value)
-  if (url) void Browser.openBrowserAsync(url).catch((error) => Alert.alert(message(error, locale)))
+  if (!url) return
+  const target = new URL(url)
+  // Protocols opened from the native app should be content-only in the H5 shell.
+  // A normal browser visit keeps its own page header and navigation.
+  if (target.origin === origin && /^\/reed\/(?:protocol(?:\/|$)|delete-account(?:\/|$))/.test(target.pathname)) {
+    target.searchParams.set('client', 'app')
+  }
+  void Browser.openBrowserAsync(target.toString()).catch((error) => Alert.alert(message(error, locale)))
 }
 
 export const styles = StyleSheet.create({

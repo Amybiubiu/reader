@@ -17,6 +17,7 @@ import { NativeArticleSelectionMenu, NativeArticleText, canRenderNativeArticleTe
   supportsNativeRichText } from './NativeArticleText'
 import { useReaderDocument } from './useReaderDocument'
 import { Text } from './ui'
+import type { ZoomImageFrame } from './ZoomImageViewer'
 
 const likeAnimation = require('../../assets/reed/animations/article-like.webp')
 const likeDuration = 1210
@@ -110,7 +111,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, placeholder, langu
   containsHan: boolean
   onHeight: (height: number) => void
   onLink?: (url: string) => void
-  onImage?: (url: string) => void
+  onImage?: (url: string, frame?: ZoomImageFrame) => void
   onDoubleTap: () => boolean
   onVocabularyAction?: (hit: PostWordHit) => void
   onWebSelectionChange?: (selection: WebVocabularySelection | undefined) => void
@@ -124,6 +125,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, placeholder, langu
   const systemVocabularyMenu = lookupEnabled && supportsArticleWebSelectionMenu
   const vocabularyActionTitle = t('查询', 'Look Up')
   const webview = useRef<WebView>(null)
+  const webviewContainer = useRef<View>(null)
   const nativeText = !richHtml && canRenderNativeArticleText(readerFontStyle, lookupEnabled || !!wordAnchor) ? text : undefined
   const nativeEligible = !nativeText && !!richHtml && supportsNativeRichText
     && canRenderNativeArticleText(readerFontStyle, lookupEnabled || !!wordAnchor)
@@ -335,7 +337,10 @@ export function ArticleReaderBody({ text, richHtml, fallback, placeholder, langu
     const link = event.target.closest('a[href]');
     if (!image && !link) return;
     event.preventDefault();
-    if (image) send('image',image.dataset.offlineSrc || image.src);
+    if (image) {
+      const rect = image.getBoundingClientRect();
+      send('image',{url:image.dataset.offlineSrc || image.src,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height}});
+    }
     else send('link',link.href);
   });
   main.querySelectorAll('img').forEach((image) => {
@@ -409,7 +414,7 @@ export function ArticleReaderBody({ text, richHtml, fallback, placeholder, langu
         onLink={onLink} onImage={onImage} onDoubleTap={reactAt} onHeight={(next) => setHeight(next)}
         onRichTextError={() => setNativeRichFailed(true)} />
     </View>}
-    {document && !failed && <View pointerEvents={ready ? 'auto' : 'none'}
+    {document && !failed && <View ref={webviewContainer} pointerEvents={ready ? 'auto' : 'none'}
       accessibilityElementsHidden={!ready} importantForAccessibility={ready ? 'auto' : 'no-hide-descendants'}
       style={ready ? { height } : styles.measuring}
       onLayout={ready ? (event) => onHeight(event.nativeEvent.layout.height) : undefined}>
@@ -446,8 +451,16 @@ export function ArticleReaderBody({ text, richHtml, fallback, placeholder, langu
               && value.x >= 0 && value.y >= 0 && value.y <= (height ?? 0)) {
               reactAt({ x: value.x, y: value.y })
             } else if (kind === 'image' || kind === 'link') {
-              const url = readerUrl(value)
-              if (url) (kind === 'image' ? onImage : onLink)?.(url)
+              const source = kind === 'image' && value && typeof value === 'object' ? value.url : value
+              const url = readerUrl(source)
+              if (url && kind === 'image' && value && typeof value === 'object' && value.rect
+                && Number.isFinite(value.rect.x) && Number.isFinite(value.rect.y)
+                && Number.isFinite(value.rect.width) && value.rect.width > 0
+                && Number.isFinite(value.rect.height) && value.rect.height > 0) {
+                webviewContainer.current?.measureInWindow((x, y, _width, _height) => onImage?.(url, {
+                  x: x + value.rect.x, y: y + value.rect.y, width: value.rect.width, height: value.rect.height,
+                }))
+              } else if (url) (kind === 'image' ? onImage : onLink)?.(url)
             }
           } catch {}
         }} />

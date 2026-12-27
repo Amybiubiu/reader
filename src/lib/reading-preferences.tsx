@@ -3,7 +3,7 @@ import { isLoaded, loadAsync } from 'expo-font'
 import { createContext, useContext, useEffect, useRef, useState, type PropsWithChildren } from 'react'
 import { Platform, type TextStyle } from 'react-native'
 import type { useI18n } from './i18n'
-import type { Palette } from './state'
+import { darkPalette, lightPalette, type Palette } from './state'
 
 const storageKey = 'reed_reading_preferences'
 export type WebTranslationDisplay = 'bilingual' | 'translation'
@@ -23,7 +23,7 @@ export const chineseReadingSerifAsset = require('../../assets/reed/fonts/ReaderS
 export const chineseReadingSerifBoldAsset = require('../../assets/reed/fonts/ReaderSongtiSC-Bold.otf')
 
 export type ReadingPreferences = {
-  appearance: 'system' | 'paper'
+  appearance: 'system' | 'light' | 'dark' | 'paper'
   fontStyle?: ReadingFontStyle
   sentences: 'paragraph' | 'sentence'
   lines: ReadingSpacing
@@ -41,7 +41,8 @@ function storedPreferences(raw: string | null): ReadingPreferences {
   if (!raw) return defaults
   const stored = JSON.parse(raw) as Partial<ReadingPreferences> | null
   return {
-    appearance: stored?.appearance === 'paper' ? 'paper' : 'system',
+    appearance: stored?.appearance === 'light' || stored?.appearance === 'dark' || stored?.appearance === 'paper'
+      ? stored.appearance : 'system',
     fontStyle: stored?.fontStyle === 'serif' || stored?.fontStyle === 'sans' || stored?.fontStyle === 'sans-light'
       ? stored.fontStyle : undefined,
     sentences: stored?.sentences === 'sentence' ? 'sentence' : 'paragraph',
@@ -201,7 +202,10 @@ const paleYellow: Palette = {
 }
 
 export function appearancePalette(appearance: ReadingPreferences['appearance'], system: Palette) {
-  return appearance === 'paper' ? paleYellow : system
+  if (appearance === 'paper') return paleYellow
+  if (appearance === 'light') return lightPalette
+  if (appearance === 'dark') return darkPalette
+  return system
 }
 
 export const readingSizes = { small: 16, medium: 18, large: 21 } as const

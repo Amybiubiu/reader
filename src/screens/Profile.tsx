@@ -27,6 +27,7 @@ import { ProfileBookmarkFolderRow, type BookmarkMode, type ProfileBookmarkFolder
 import { ProfileCommunity } from './ProfileCommunity'
 import { ProfileAtmosphere, ProfileCover, SiteProfileAtmosphere, useProfilePalette } from './ProfileCover'
 import { ProfileRating } from './ProfileRating'
+import { SourceManagementSheet, type SourceManagementAction } from './SourceManagementSheet'
 import { useProfileScrollOffsets } from './useProfileScrollOffsets'
 import { usePagedTabs } from '../lib/usePagedTabs'
 import { profileTabs, useProfileActivityStore,
@@ -45,6 +46,12 @@ type Account = ProfileDetails & {
   ratingCount?: number
   ratingVisible?: boolean
   submitList?: Article[]
+  blogroll?: { title?: string; url?: string; description?: string }[]
+  importing?: boolean
+  showImportButton?: boolean
+  canConvertToNormal?: boolean
+  rating?: number
+  tempo?: string
 }
 const profileRefreshInterval = 15000
 const profileSoftEdgeTail = 40
@@ -85,6 +92,8 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   const [menuOpen, setMenuOpen] = useState(false)
   const [communityOpen, setCommunityOpen] = useState(false)
   const [ratingOpen, setRatingOpen] = useState(false)
+  const [managementAction, setManagementAction] = useState<SourceManagementAction>()
+  const [importing, setImporting] = useState(false)
   const [notice, setNotice] = useState<string>()
   const [compactSiteHeader, setCompactSiteHeader] = useState(false)
   const siteHeaderCollapsed = useRef(false)
@@ -329,6 +338,10 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     return () => clearTimeout(timeout)
   }, [notice])
 
+  useEffect(() => {
+    setImporting(!!value?.importing)
+  }, [value?.importing])
+
   async function changeBlock() {
     if (!value || busy || !requireUser()) return
     setBusy(true)
@@ -359,6 +372,51 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
     } catch (error) { setNotice(message(error, locale)) }
     finally { setBusy(false) }
   }
+  async function importSiteContent() {
+    if (!value || importing || !requireUser()) return
+    setImporting(true)
+    try {
+      await api('/import', { method: 'POST', body: { userId: value.userId } })
+      setNotice(t('导入已开始', 'Import started'))
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5000))
+        const result = await api<{ importing?: boolean }>('/profile/importing', { params: { userId: value.userId } })
+        if (!result.importing) {
+          await profile.reload()
+          setNotice(t('文章导入完成', 'Content import completed'))
+          return
+        }
+      }
+      setNotice(t('导入仍在后台进行', 'Import is still running in the background'))
+    } catch (error) {
+      setNotice(message(error, locale))
+    } finally { setImporting(false) }
+  }
+  function reduceRecommendation() {
+    if (!value || !requireUser()) return
+    Alert.alert(t('减少推荐', 'Reduce recommendations'), t('减少该信息源在推荐流中的出现频率？', 'Show this source less often in recommendations?'), [
+      { text: t('取消', 'Cancel'), style: 'cancel' },
+      { text: t('确认', 'Confirm'), onPress: () => void (async () => {
+        try {
+          await api('/auth/delRec', { method: 'POST', body: { userId: value.userId } })
+          setNotice(t('已减少推荐', 'Recommendations reduced'))
+        } catch (error) { setNotice(message(error, locale)) }
+      })() },
+    ])
+  }
+  function convertRssUser() {
+    if (!value || !requireUser()) return
+    Alert.alert(t('转为普通用户', 'Convert to normal user'), t('确认将此 RSS 信息源转为普通用户？', 'Convert this RSS source to a normal user?'), [
+      { text: t('取消', 'Cancel'), style: 'cancel' },
+      { text: t('确认', 'Confirm'), onPress: () => void (async () => {
+        try {
+          await api(`/admin/site-users/${value.userId}/convert-to-normal`, { method: 'PUT' })
+          await profile.reload()
+          setNotice(t('已转为普通用户', 'Converted to a normal user'))
+        } catch (error) { setNotice(message(error, locale)) }
+      })() },
+    ])
+  }
   const shareAction = { label: t('分享', 'Share'), symbol: 'square.and.arrow.up', icon: require('../../assets/reed/icons/detail-menu-share.png'), run: share }
   const reportAction = { label: t('举报', 'Report'), symbol: 'flag', icon: require('../../assets/reed/icons/detail-report.png'), run: () => {
     if (requireUser()) router.push({ pathname: '/report', params: { userId: String(userId) } })
@@ -373,10 +431,22 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
   } }
   const rateAction: MenuAction = { label: t('评分', 'Rate'), symbol: 'star', icon: require('../../assets/reed/icons/profile-menu-rating.png'),
     run: () => { if (requireUser()) setRatingOpen(true) } }
+  const sourceManagementActions: MenuAction[] = site && value && user ? [
+    { label: t('发现友链', 'Discover links'), symbol: 'link', run: () => setManagementAction('blogroll') },
+    ...((own || !!user.isAdmin) ? [{ label: importing ? t('导入中…', 'Importing…') : t('导入文章', 'Import content'), symbol: 'arrow.down.circle', run: () => void importSiteContent() }] : []),
+    ...(user?.isAdmin ? [
+      { label: t('推荐节奏', 'Recommendation tempo'), symbol: 'speedometer', run: () => setManagementAction('tempo') },
+      { label: t('推荐配额', 'Recommendation quota'), symbol: 'chart.bar', run: () => setManagementAction('quota') },
+      { label: t('个人内容规则', 'Personal content rule'), symbol: 'slider.horizontal.3', run: () => setManagementAction('personalRule') },
+      { label: t('全局内容规则', 'Global content rule'), symbol: 'slider.horizontal.3', run: () => setManagementAction('globalRule') },
+      { label: t('减少推荐', 'Reduce recommendations'), symbol: 'minus.circle', run: reduceRecommendation },
+      ...(value.canConvertToNormal ? [{ label: t('转为普通用户', 'Convert to normal user'), symbol: 'person.crop.circle.badge.arrow.up', run: convertRssUser }] : []),
+    ] satisfies MenuAction[] : []),
+  ] : []
   const actions: MenuAction[] = isBlocked && !site ? [blockAction] : own ? [
     { label: t('设置', 'Settings'), symbol: 'gearshape', icon: require('../../assets/reed/icons/profile-menu-settings.png'), run: () => router.push('/settings') },
     shareAction,
-    { label: t('加入社群', 'Join the community'), symbol: 'person.2', icon: require('../../assets/reed/icons/profile-menu-community.png'), run: () => setCommunityOpen(true) },
+    { label: t('加入社群', 'Join Community'), symbol: 'person.2', icon: require('../../assets/reed/icons/profile-menu-community.png'), run: () => setCommunityOpen(true) },
     { label: t('退出登录', 'Sign out'), symbol: 'rectangle.portrait.and.arrow.right', destructive: true,
       icon: require('../../assets/reed/icons/profile-menu-logout.png'),
       run: () => Alert.alert(t('退出登录', 'Sign out'), undefined, [
@@ -385,6 +455,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
       ]) },
   ] : site ? [
     shareAction,
+    ...sourceManagementActions,
     reportAction,
     { label: t('报告错误', 'Report a problem'), symbol: 'exclamationmark.triangle', icon: require('../../assets/reed/icons/profile-report-error.png'), run: () => void reportError() },
     blockAction,
@@ -608,8 +679,8 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
           { translateY: coverStretch.lift }, reduced ? { scaleY: coverStretch.scale } : { scale: coverStretch.scale },
         ], height: coverHeight, backgroundColor: p.background }}>
           {p.hasCoverArtwork && <Animated.View pointerEvents="none" style={fadeLateCover && { opacity: coverOpacity }}>
-            <ProfileCover height={coverHeight} userId={value.userId} name={value.username} cover={cover}
-              localCover={profile.localCover} showInitial={false} surfaceColor={p.atmosphere?.join ?? p.background}
+            <ProfileCover height={coverHeight} userId={value.userId} name={value.username} avatar={value.avatar} cover={cover}
+              localAvatar={profile.localAvatar} localCover={profile.localCover} showInitial={false} surfaceColor={p.atmosphere?.join ?? p.background}
               onCoverStatus={handleCoverStatus} />
           </Animated.View>}
         </Animated.View>
@@ -754,7 +825,7 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
       accessibilityLabel={t('正在刷新个人主页', 'Refreshing profile')} />}
     </View>
     {!hasNativeMenu && <AnchoredMenu variant="profile" anchor={menuOpen ? { top: top + backButtonSize, right: controlsRight } : undefined}
-      actions={actions} width={site ? 164 : 136} onClose={() => setMenuOpen(false)} />}
+      actions={actions} width={site ? 220 : 136} onClose={() => setMenuOpen(false)} />}
     {communityOpen && <ProfileCommunity onClose={() => setCommunityOpen(false)} />}
     {ratingOpen && !!userId && <ProfileRating key={userId} userId={userId} rating={value?.myRating} onClose={() => setRatingOpen(false)}
       onSave={(myRating) => {
@@ -763,6 +834,8 @@ export function Profile({ id, mine = false, initialTab }: { id?: string; mine?: 
         setNotice(t('评分成功', 'Rating saved'))
         void profile.reload()
       }} />}
+    {managementAction && userId && <SourceManagementSheet action={managementAction} userId={userId}
+      initialBlogroll={value?.blogroll} onClose={() => setManagementAction(undefined)} onNotice={setNotice} />}
     {!!notice && <View pointerEvents="none" style={styles.noticeWrap}>
       <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>
     </View>}

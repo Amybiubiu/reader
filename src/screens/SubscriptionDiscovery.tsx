@@ -51,8 +51,8 @@ export function SubscriptionDiscovery({ groups, loading, error, retry, status, s
   const initialOffset = useRef({ x: 0, y: scrollOffset }).current
   const header = <View>
     {!!status && <Pressable accessibilityRole="button" onPress={openRss}
-      style={[styles.progress, { backgroundColor: p.dark ? '#3c2b20' : '#fbf3ed' }]}>
-      <Text style={[styles.progressText, { color: p.dark ? '#e7ab79' : '#9a5b24' }]}>{status}</Text>
+      style={[styles.progress, { backgroundColor: p.raised }]}>
+      <Text style={[styles.progressText, { color: p.secondary }]}>{status}</Text>
     </Pressable>}
     <Text accessibilityRole="header" style={styles.sectionTitle}>{t('分类找信息源', 'Browse by category')}</Text>
     <View style={styles.grid}>

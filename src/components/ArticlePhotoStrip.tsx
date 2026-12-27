@@ -1,17 +1,18 @@
 import { offlineImageUri, useOfflineMediaRevision } from '../learning/offline-media'
 import { Image } from 'expo-image'
 import { useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { ScrollView, StyleSheet, View } from 'react-native'
 import { webUrl } from '../lib/api'
 import { useI18n } from '../lib/i18n'
 import { usePalette } from '../lib/state'
+import { ZoomImageTrigger, type ZoomImageFrame } from './ZoomImageViewer'
 import { Text } from './ui'
 
 export function ArticlePhotoStrip({ images, firstImage, width, onOpen }: {
   images: string[]
   firstImage?: { url: string; aspectRatio?: number }
   width: number
-  onOpen: (index: number) => void
+  onOpen: (index: number, frame: ZoomImageFrame) => void
 }) {
   useOfflineMediaRevision()
   const p = usePalette()
@@ -47,8 +48,8 @@ export function ArticlePhotoStrip({ images, firstImage, width, onOpen }: {
         const heightLimit = Math.min(620, Math.max(420, Math.round(420 * tileWidth / 343)))
         const tileHeight = single ? Math.min(heightLimit, tileWidth / aspect) : stripHeight
         const clipped = tileHeight + 1 < tileWidth / aspect
-        return <Pressable key={uri} accessibilityRole="imagebutton" accessibilityLabel={t('查看图片', 'View photo') + ' ' + formatNumber(index + 1)}
-          onPress={() => onOpen(index)} style={[styles.tile, { width: tileWidth, height: tileHeight, backgroundColor: p.raised }]}>
+        return <ZoomImageTrigger key={uri} accessibilityRole="imagebutton" accessibilityLabel={t('查看图片', 'View photo') + ' ' + formatNumber(index + 1)}
+          onZoomPress={(frame) => onOpen(index, frame)} style={[styles.tile, { width: tileWidth, height: tileHeight, backgroundColor: p.raised }]}>
           <Image source={offlineImageUri(uri)} contentFit="cover" contentPosition={clipped ? 'top' : 'center'} transition={180}
             style={StyleSheet.absoluteFill} cachePolicy="memory-disk"
             onError={() => setFailed((previous) => [...previous, uri])}
@@ -59,7 +60,7 @@ export function ArticlePhotoStrip({ images, firstImage, width, onOpen }: {
               }
             }} />
           {tall && clipped && <Text style={styles.long}>{t('长图', 'Tall image')}</Text>}
-        </Pressable>
+        </ZoomImageTrigger>
       })}
     </ScrollView>}
   </View>

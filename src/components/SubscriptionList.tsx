@@ -104,10 +104,10 @@ export function SubscriptionRow({ item, followed = false, onFollowChange, hideFo
         disabled={disabled || loading} hitSlop={{ top: 9, bottom: 9, left: 4, right: 4 }} onPress={pressFollow}
         style={({ pressed }) => [styles.compactAction, locale === 'en' && styles.englishAction, recommended && styles.recommendedActionOffset, {
           backgroundColor: selected ? 'transparent' : p.foreground,
-          borderColor: selected ? p.dark ? p.tertiary : '#c0c0c0' : p.foreground,
+          borderColor: selected ? p.tertiary : p.foreground,
         }, pressed && styles.actionPressed, (disabled || loading) && styles.actionDisabled]}>
         <Text numberOfLines={1} maxFontSizeMultiplier={1.35} style={[styles.recommendedActionText, {
-          color: selected ? p.dark ? p.foreground : '#444444' : p.background,
+          color: selected ? p.foreground : p.background,
         }]}>{actionLabel}</Text>
       </Pressable>
       : discovery ? <Pressable accessibilityRole="button" accessibilityLabel={actionLabel}

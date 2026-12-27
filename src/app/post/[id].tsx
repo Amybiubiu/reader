@@ -1377,7 +1377,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
           {(awaitingEdition || awaitingBodyMedia) && <ArticleBodySkeleton />}
           {summarizing && <Text style={{ fontSize: 14, lineHeight: 20, color: p.secondary, marginBottom: 8 }}>{t('正在生成摘要…', 'Generating summary…')}</Text>}
           {!awaitingEdition && showGallery && !useGrid && <ArticlePhotoStrip images={images} firstImage={article.firstContentImage} width={contentWidth}
-            onOpen={(index) => setGallery({ images, index })} />}
+            onOpen={(index, sourceFrame) => setGallery({ images, index, sourceFrame })} />}
           {hasBody && (() => {
             const fallback = isPlainText ? null : <View style={{ marginBottom: /<\/p>\s*$/i.test(bodyHtml) ? -paragraphSpacing : 0 }}>
             <RenderHTML source={{ html: bodyHtml, baseUrl: sourceUrl || origin }} contentWidth={contentWidth}
@@ -1417,9 +1417,9 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
               savedWords={showingSummary ? undefined : savedWords}
               wordAnchor={wordRoute?.anchor}
               onWordAnchorOffset={wordRoute ? setSourceY : undefined}
-              onLink={openInArticleBrowser} onDoubleTap={() => reactLike(true)} onImage={(url) => {
+              onLink={openInArticleBrowser} onDoubleTap={() => reactLike(true)} onImage={(url, sourceFrame) => {
                 const index = body.images.indexOf(url)
-                if (index >= 0) setGallery({ images: body.images, index })
+                if (index >= 0) setGallery({ images: body.images, index, sourceFrame })
               }} /></View> : fallback ?? content?.replace(/\r\n?/g, '\n').split(/\n{2,}/).map((paragraph, index) =>
               <Text key={index} selectable style={{ ...fallbackTypeface, color: titleColor, fontSize: size, lineHeight, marginTop: index ? paragraphSpacing : 0 }}>
                 {paragraph}
@@ -1427,7 +1427,7 @@ function ArticleScreen({ id, recommId, commentId, comments: jumpToComments, feed
           })()}
           {!awaitingEdition && showGallery && useGrid && <View style={styles.imageGrid}>
             <ArticleImageGrid images={images} firstImage={article.firstContentImage}
-              onImagePress={(_, index) => setGallery({ images, index })} />
+              onImagePress={(_, index, sourceFrame) => setGallery({ images, index, sourceFrame })} />
           </View>}
           {!awaitingEdition && !!article.labels?.length && <View style={styles.labels}>
             {article.labels.map((label) => <Pressable key={label} accessibilityRole="button"

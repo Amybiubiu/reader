@@ -308,9 +308,9 @@ function Composer({ source, draftKey, article }: { source: string; draftKey: str
     }
   }
 
-  const tagTone = { backgroundColor: p.dark ? p.raised : '#fffefb', borderColor: p.dark ? p.border : '#e6e1d8' }
-  const tagColor = p.dark ? p.secondary : '#544b41'
-  const tagIconColor = p.dark ? p.secondary : '#8a8176'
+  const tagTone = { backgroundColor: p.raised, borderColor: p.border }
+  const tagColor = p.secondary
+  const tagIconColor = p.tertiary
   const placeholderColor = usesNativeLineMetrics ? undefined : p.tertiary
   const editingTint = Platform.OS === 'android'
     ? { cursorColor: p.green, selectionHandleColor: p.green }
@@ -326,7 +326,7 @@ function Composer({ source, draftKey, article }: { source: string; draftKey: str
           value={draft.title} onChangeText={(value) => change('title', value.replace(/[\r\n]+/g, ' '))}
           accessibilityLabel={t('标题', 'Title')} placeholder={t('添加标题', 'Add a title')} placeholderTextColor={placeholderColor}
           multiline scrollEnabled={false} submitBehavior="submit" returnKeyType="next" onSubmitEditing={() => bodyEditor.current?.focus()}
-          style={[styles.titleInput, { color: p.dark ? p.foreground : '#313131' }]} />
+          style={[styles.titleInput, { color: p.foreground }]} />
         <View style={styles.tags}>
           {draft.labels.map((label) => <View key={label} style={[styles.tag, tagTone]}>
             <Text numberOfLines={1} style={[styles.tagText, { color: tagColor }]}>{label}</Text>
@@ -352,13 +352,13 @@ function Composer({ source, draftKey, article }: { source: string; draftKey: str
               onBlur={() => setLinkInvalid(normalizeLink(draft.url) === null)}
               accessibilityLabel={t('链接', 'Link')} placeholder={t('链接', 'Link')} inputMode="url" autoCapitalize="none" autoCorrect={false}
               returnKeyType="next" onSubmitEditing={() => bodyEditor.current?.focus()}
-              placeholderTextColor={placeholderColor} style={[styles.linkInput, { color: p.dark ? p.link : '#2e5cb8' }]} />
+              placeholderTextColor={placeholderColor} style={[styles.linkInput, { color: p.link }]} />
             <Pressable accessibilityRole="button" accessibilityLabel={t('收起链接', 'Hide Link')} onPress={toggleLink} hitSlop={8}
               style={({ pressed }) => pressed && styles.pressed}>
               <Icon name="close-circle" size={16} color={p.tertiary} />
             </Pressable>
           </View>
-          {linkInvalid && <Text accessibilityRole="alert" style={[styles.linkWarning, { color: p.secondary, backgroundColor: p.dark ? p.raised : '#f9f8f6' }]}>
+          {linkInvalid && <Text accessibilityRole="alert" style={[styles.linkWarning, { color: p.secondary, backgroundColor: p.raised }]}>
             {t('糟糕，此链接无效。请仔细检查，然后重试。', 'This link is invalid. Check the address and try again.')}
           </Text>}
         </View>}
@@ -400,7 +400,7 @@ function Composer({ source, draftKey, article }: { source: string; draftKey: str
         <TextInput ref={bodyEditor} {...editingTint} allowFontScaling={allowFontScaling} editable={loaded && !saving}
           value={draft.content} onChangeText={(value) => change('content', value)}
           accessibilityLabel={t('正文', 'Post Text')} placeholder={t('写文字', 'Write something')} placeholderTextColor={placeholderColor} multiline scrollEnabled={false}
-          style={[styles.bodyInput, { color: p.dark ? p.foreground : '#222' }]} />
+          style={[styles.bodyInput, { color: p.foreground }]} />
       </ScrollView>
       <View style={[styles.toolbar, { borderColor: p.border, paddingBottom: keyboardVisible ? 0 : bottom }]}>
         <Pressable accessibilityRole="button" accessibilityLabel={t('添加图片', 'Add Photo')} disabled={!loaded || saving || draft.photos.length >= maxPhotos}

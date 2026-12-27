@@ -259,6 +259,7 @@ function useSiteColor(source: string | undefined) {
 
 function artworkUri(value?: string, local?: boolean) {
   const uri = typeof value === 'string' ? value.trim() : undefined
+  if (uri?.startsWith('data:image/')) return uri
   return local ? uri || null : webUrl(uri)
 }
 
@@ -363,14 +364,20 @@ export function useProfilePalette(base: Palette, { cover, avatar, localCover, lo
   const coverUri = useOfflineImage(site ? null : artworkUri(cover, localCover))
   const avatarUri = useOfflineImage(artworkUri(avatar, localAvatar))
   const brand = useSiteColor(site ? avatarUri : undefined)
-  const coverAccent = useAccent(coverUri ?? null)
-  const unclassifiedCover = !!coverUri && (Platform.OS === 'web' || coverAccent === null)
+  // H5 uses the user's avatar as the cover artwork when no custom background exists.
+  // Keep the same source for the palette so the fallback has a matching atmosphere.
+  const artworkUriForPalette = coverUri ?? avatarUri
+  const coverAccent = useAccent(artworkUriForPalette ?? null)
+  const unclassifiedCover = !!artworkUriForPalette && (Platform.OS === 'web' || coverAccent === null)
   return useMemo(() => {
     if (site) {
       const hasNoSample = !avatarUri || brand === null
       return sitePalette(base, brand ?? (hasNoSample && siteId != null ? siteFallbackColors(siteId) : undefined))
     }
-    if (!coverAccent || coverAccent.flatLight) return {
+    if (!coverAccent) return {
+      ...base, hasCoverArtwork: !!artworkUriForPalette, coverStatusBarStyle: base.dark ? 'light' : 'dark',
+    }
+    if (coverAccent.flatLight && !!coverUri) return {
       ...base, hasCoverArtwork: unclassifiedCover, coverStatusBarStyle: base.dark ? 'light' : 'dark',
     }
     const accent = coverAccent
@@ -405,7 +412,7 @@ export function useProfilePalette(base: Palette, { cover, avatar, localCover, lo
       green: readableInk(base.green),
       danger: readableInk(base.danger),
     }
-  }, [avatarUri, base, brand, coverAccent, site, siteId, unclassifiedCover])
+  }, [artworkUriForPalette, avatarUri, base, brand, coverAccent, coverUri, site, siteId, unclassifiedCover])
 }
 
 function svgDataUri(svg: string) {

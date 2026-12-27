@@ -4,11 +4,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Keyboard, Modal, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { WebView, type WebViewMessageEvent } from 'react-native-webview'
-import { Icon, IconButton, Page, Text, back, openUrl } from '../components/ui'
+import { Icon, IconButton, Page, Text, back } from '../components/ui'
 import { api, assertSuccess, message, origin } from '../lib/api'
 import { useI18n, type AppLocale } from '../lib/i18n'
 import { useAllowTextScaling, usePalette, useSession } from '../lib/state'
 import { WithoutNativeGlass } from '../lib/useNativeGlass'
+import { router } from 'expo-router'
 
 const captchaId = process.env.EXPO_PUBLIC_ALIYUN_CAPTCHA_ID || '8b929d6f91f8e86f282f0e84a47d443a'
 function captchaPage(locale: AppLocale) {
@@ -47,9 +48,11 @@ export default function Login() {
   const expires = useRef(0)
   const captchaActive = useRef(false)
   const p = usePalette()
-  const fieldBackground = p.dark ? p.raised : '#f5f5f5'
-  const hint = p.dark ? p.tertiary : '#bbb'
-  const accent = p.dark ? p.green : '#5a855a'
+  const fieldBackground = p.raised
+  const hint = p.tertiary
+  const accent = p.green
+  const disabledButtonBackground = p.dark ? p.raised : p.border
+  const disabledButtonForeground = p.dark ? p.tertiary : p.secondary
   const allowFontScaling = useAllowTextScaling()
   const { signIn } = useSession()
   const { bottom, top, left } = useSafeAreaInsets()
@@ -118,8 +121,8 @@ export default function Login() {
     </View>
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 34, paddingBottom: bottom + 24 }}>
       <View style={{ marginBottom: 32, gap: 8 }}>
-        <Text accessibilityRole="header" style={{ fontSize: 28, fontWeight: '600', color: p.dark ? p.foreground : '#333' }}>{t('手机号登录注册', 'Sign In with Phone')}</Text>
-        <Text style={{ color: p.dark ? p.tertiary : '#999', fontSize: 14 }}>{t('限中国大陆号码', 'Mainland China numbers only')}</Text>
+        <Text accessibilityRole="header" style={{ fontSize: 28, fontWeight: '600' }}>{t('手机号登录注册', 'Sign In with Phone')}</Text>
+        <Text style={{ color: p.tertiary, fontSize: 14 }}>{t('限中国大陆号码', 'Mainland China numbers only')}</Text>
       </View>
       <View style={[styles.field, { backgroundColor: fieldBackground }]}>
         <TextInput allowFontScaling={allowFontScaling} accessibilityLabel={t('手机号', 'Phone Number')} value={phone} onChangeText={(value) => setPhone(value.replace(/\D/g, '').slice(0, 11))}
@@ -147,15 +150,15 @@ export default function Login() {
         </Pressable>
         <Text dynamicTypeRamp="footnote" style={{ flex: 1, color: p.secondary, fontSize: 13, lineHeight: 18 }}>
           {t('我已阅读并同意「', 'I agree to the ')}
-          <Text accessibilityRole="link" onPress={() => openUrl(origin + '/reed/protocol/user', locale)} style={{ color: accent }}>{t('用户协议', 'Terms of Use')}</Text>
+          <Text accessibilityRole="link" onPress={() => router.push('/protocol/user')} style={{ color: accent }}>{t('用户协议', 'Terms of Use')}</Text>
           {t('」和「', ' and ')}
-          <Text accessibilityRole="link" onPress={() => openUrl(origin + '/reed/protocol/privacy', locale)} style={{ color: accent }}>{t('隐私政策', 'Privacy Policy')}</Text>
+          <Text accessibilityRole="link" onPress={() => router.push('/protocol/privacy')} style={{ color: accent }}>{t('隐私政策', 'Privacy Policy')}</Text>
           {t('」，未注册的手机号验证成功后将自动注册', '. Verifying a new phone number creates an account automatically.')}
         </Text>
       </View>
       <GlassPressable accessibilityRole="button" onPress={() => void login()} disabled={!agree || phone.length !== 11 || !code || signingIn}
-        style={[styles.login, { backgroundColor: agree ? accent : p.dark ? p.raised : '#b8b8b8' }]}>
-        <Text style={{ color: p.dark ? agree ? p.background : p.tertiary : '#fff', fontSize: 16, fontWeight: '600' }}>{signingIn ? t('登录中…', 'Signing In…') : t('登录', 'Sign In')}</Text>
+        style={[styles.login, { backgroundColor: agree ? accent : disabledButtonBackground }]}>
+        <Text style={{ color: agree ? p.background : disabledButtonForeground, fontSize: 16, fontWeight: '600' }}>{signingIn ? t('登录中…', 'Signing In…') : t('登录', 'Sign In')}</Text>
       </GlassPressable>
     </ScrollView>
     <Modal visible={captcha} animationType="slide" presentationStyle="pageSheet" onRequestClose={closeCaptcha}>

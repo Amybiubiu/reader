@@ -37,7 +37,9 @@ function AppNavigation() {
     if (readingReady && warmSerif) void preloadReadingSerifFonts()
   }, [readingReady, warmSerif])
   useLayoutEffect(() => {
-    if (readingReady && Platform.OS !== 'web') Appearance.setColorScheme(appearance === 'paper' ? 'light' : 'unspecified')
+    if (readingReady && Platform.OS !== 'web') {
+      Appearance.setColorScheme(appearance === 'dark' ? 'dark' : appearance === 'system' ? 'unspecified' : 'light')
+    }
   }, [appearance, readingReady])
   useEffect(() => {
     if (ready && readingReady) SplashScreen.hide()
@@ -48,8 +50,9 @@ function AppNavigation() {
   if (!ready || !readingReady) return null
   const theme = p.dark ? DarkTheme : DefaultTheme
   const settingsSurface = { backgroundColor: settingsBackground(p) }
+  const settingsHeader = { backgroundColor: p.background }
   const settingsChrome = {
-    headerStyle: settingsSurface,
+    headerStyle: settingsHeader,
     contentStyle: settingsSurface,
     ...(Platform.OS === 'ios' && { headerLeft: undefined, headerLeftBackgroundVisible: true, headerBackButtonDisplayMode: 'minimal' as const }),
   }

@@ -14,6 +14,9 @@ export default function ReadingSettings() {
   const { preferences, setPreference } = useReadingPreferences()
   const p = usePalette()
   const { locale, t } = useI18n()
+  const system = appearancePalette('system', p)
+  const light = appearancePalette('light', p)
+  const dark = appearancePalette('dark', p)
   const yellow = appearancePalette('paper', p)
   const sample = p
   const font = readingFontStyle(preferences, locale === 'en' ? 'serif' : undefined)
@@ -56,7 +59,9 @@ export default function ReadingSettings() {
     <SettingsSection title={t('外观', 'Appearance')}>
       <SettingsChoice label={t('应用背景', 'App Background')} identifier="appearance" value={preferences.appearance}
         onChange={(value) => setPreference('appearance', value)} options={[
-          { value: 'system', label: t('跟随系统', 'System') },
+          { value: 'system', label: t('跟随系统', 'System'), swatch: system.background },
+          { value: 'light', label: t('亮色', 'Light'), swatch: light.background },
+          { value: 'dark', label: t('暗色', 'Dark'), swatch: dark.background },
           { value: 'paper', label: t('淡黄色', 'Pale Yellow'), swatch: yellow.background },
         ]} />
       <SettingsChoice label={t('字体', 'Font')} identifier="font-style" value={font}

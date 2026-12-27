@@ -1,16 +1,17 @@
 import { offlineImageUri, useOfflineMediaRevision } from '../learning/offline-media'
 import { Image } from 'expo-image'
 import { useState } from 'react'
-import { Pressable, StyleSheet, View } from 'react-native'
+import { StyleSheet, View } from 'react-native'
 import { webUrl } from '../lib/api'
 import { useI18n } from '../lib/i18n'
 import { usePalette } from '../lib/state'
+import { ZoomImageTrigger, type ZoomImageFrame } from './ZoomImageViewer'
 import { Text } from './ui'
 
 type ArticleImageGridProps = {
   images: string[]
   firstImage?: { url?: string; aspectRatio?: number } | null
-  onImagePress?: (url: string, index: number) => void
+  onImagePress?: (url: string, index: number, frame: ZoomImageFrame) => void
   variant?: 'feed' | 'detail'
 }
 
@@ -33,7 +34,7 @@ export function ArticleImageGrid({ images, firstImage, onImagePress, variant = '
   const rowCount = Math.ceil(tiles.length / rowSize)
   const firstUrl = firstImage?.url ? webUrl(firstImage.url) : urls[0]
   const firstRatio = firstImage?.aspectRatio
-  const fill = p.dark ? p.raised : '#fafafa'
+  const fill = p.raised
 
   return <View style={[styles.grid, variant === 'feed' && styles.feed]}>
     {Array.from({ length: rowCount }, (_, row) => {
@@ -81,8 +82,8 @@ export function ArticleImageGrid({ images, firstImage, onImagePress, variant = '
             </View>}
           </>
           return onImagePress
-            ? <Pressable key={url} accessibilityRole="imagebutton" accessibilityLabel={t('查看图片', 'View photo') + ' ' + formatNumber(index + 1)}
-              onPress={() => onImagePress(url, index)} style={tile}>{artwork}</Pressable>
+            ? <ZoomImageTrigger key={url} accessibilityRole="imagebutton" accessibilityLabel={t('查看图片', 'View photo') + ' ' + formatNumber(index + 1)}
+              onZoomPress={(frame) => onImagePress(url, index, frame)} style={tile}>{artwork}</ZoomImageTrigger>
             : <View key={url} style={tile}>{artwork}</View>
         })}
         {!isSingle && Array.from({ length: columnCount - items.length }, (_, position) => <View

@@ -115,7 +115,7 @@ export function useAllowTextScaling() {
   return Platform.OS !== 'ios' || scale >= 1
 }
 
-const lightPalette = {
+export const lightPalette = {
   dark: false,
   background: '#ffffff',
   foreground: '#111111',
@@ -130,7 +130,7 @@ const lightPalette = {
 
 export type Palette = typeof lightPalette & { grouped?: string }
 
-const darkPalette: Palette = {
+export const darkPalette: Palette = {
   dark: true,
   background: '#151715',
   foreground: '#f2f3ee',

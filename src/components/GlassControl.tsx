@@ -18,6 +18,7 @@ const EdgeMaterialView = readerMaterial?.supportsHomeHeaderBackdrop
   ? requireNativeViewManager<ViewProps & {
     variant: 'homeLight' | 'homeDark' | 'dockLight' | 'dockDark'
     featherHeight: number
+    surfaceColor: string
   }>('ReedProfileMaterial') : null
 
 export const hasGlassEdgeBlur = EdgeMaterialView != null
@@ -43,12 +44,15 @@ export function GlassEdgeBlur({ edge = 'top', surface = 'default', featherHeight
 }) {
   const p = usePalette()
   const glass = useNativeGlass()
-  if (!glass || !EdgeMaterialView) return null
+  // Paper already has a warm opaque surface. A system blur feather adds a visible
+  // white-to-yellow glow at the bottom, so keep the dock edge flat in this theme.
+  if (!glass || !EdgeMaterialView || p.grouped) return null
   const dock = surface === 'dock' && readerMaterial?.supportsDockFeather
   const variant = dock ? (p.dark ? 'dockDark' : 'dockLight') : (p.dark ? 'homeDark' : 'homeLight')
   return <EdgeMaterialView pointerEvents="none" accessible={false} accessibilityElementsHidden
     importantForAccessibility="no-hide-descendants" variant={variant}
-    featherHeight={featherHeight} style={[style, edge === 'bottom' && { transform: [{ scaleY: -1 }] }]} />
+    featherHeight={featherHeight} surfaceColor={p.background}
+    style={[style, edge === 'bottom' && { transform: [{ scaleY: -1 }] }]} />
 }
 
 export function GlassControlSurface({ radius = 22, style, pressed, tintColor, interactive = true }: {
@@ -62,10 +66,11 @@ export function GlassControlSurface({ radius = 22, style, pressed, tintColor, in
   const p = usePalette()
   if (!glass) return null
   const pressedTint = p.dark ? '#ffffff18' : '#15171514'
+  const surfaceTint = tintColor ?? (p.grouped ? p.background : undefined)
   return <GlassView pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
     style={[StyleSheet.absoluteFillObject, { borderRadius: radius }, style]}
     glassEffectStyle="regular" isInteractive={interactive} colorScheme={p.dark ? 'dark' : 'light'}
-    tintColor={pressed ? pressedTint : tintColor} />
+    tintColor={pressed ? pressedTint : surfaceTint} />
 }
 
 export function GlassPressable({ children, glassRadius, glassTint, ...props }: ComponentPropsWithRef<typeof Pressable> & {
